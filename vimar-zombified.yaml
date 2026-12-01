@@ -1,0 +1,1082 @@
+# Vimar 03975 / 30815 (ex Alexa built-in) -> satellite vocale ESPHome per Home Assistant.
+# Hardware, pinout e storia dei test: PROGETTO.md
+# Componenti locali (riscritti per questo progetto): components/max9860, components/is31fl3218
+
+substitutions:
+  name: vimar-zombified
+  friendly_name: Vimar Zombified
+  # ESP32-S3 -> HAT audio/UI del Vimar
+  pin_relay: GPIO1
+  pin_i2c_codec_ui_sda: GPIO4      # bus del MAX9860
+  pin_i2c_codec_ui_scl: GPIO5
+  pin_i2s_mclk: GPIO8
+  pin_i2s_bclk: GPIO9
+  pin_i2s_din: GPIO10           # SDOUT del MAX9860 (microfono)
+  pin_i2s_lrclk: GPIO11         # filo riparato direttamente sull'HAT
+  pin_i2s_dout: GPIO12          # SDIN del MAX9860 (altoparlante)
+  pin_amp_enable: GPIO3         # /SD del PAM8304: alto = acceso (era GPIO13)
+  pin_codec_irq: GPIO13         # IRQ del MAX9860 (open-drain, attivo basso)
+  pin_expander_int: GPIO2       # INT del TCA9554A (open-drain, attivo basso)
+  # Ducking della musica durante assistente e annunci (il Voice PE scende di colpo e risale in 1 s)
+  ducking_fade_down: 500ms
+  ducking_fade_up: 2s
+  # Fasi dell'assistente per i LED (come nel Voice PE)
+  voice_assist_idle_phase_id: '1'
+  voice_assist_waiting_for_command_phase_id: '2'
+  voice_assist_listening_for_command_phase_id: '3'
+  voice_assist_thinking_phase_id: '4'
+  voice_assist_replying_phase_id: '5'
+  voice_assist_not_ready_phase_id: '10'
+  voice_assist_error_phase_id: '11'
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  min_version: 2026.10.0
+  project:
+    name: mattiabasso.vimar-zombified
+    version: "1.0.0"
+  on_boot:
+    # MCLK 12,288 MHz (768 x 16 kHz): il MAX9860 vuole MCLK >= 10 MHz, ma lo schema di i2s_audio accetta al
+    # massimo 512. Il C++ passa l'enum a IDF così com'è: lo si imposta qui, prima che il bus i2s_audio crei i
+    # canali nel suo setup (priorità 600). Provato il 2026-11-20 (prove/i2s-ufficiale-test.yaml).
+    - priority: 700
+      then:
+        - lambda: |-
+            id(i2s_mic)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
+            id(i2s_spk)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
+    - priority: 375
+      then:
+        - script.execute: control_leds
+        # Se dopo 10 minuti HA non si è ancora collegato, si esce dall'animazione di avvio
+        - delay: 10min
+        - if:
+            condition:
+              lambda: return id(init_in_progress);
+            then:
+              - lambda: id(init_in_progress) = false;
+              - script.execute: control_leds
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 4MB               # ESP32-S3FH4R2: 4 MB di flash integrata
+  # App da 1,94 MB (invece di 1,75) e NVS da 64 KB: spazio per il Bluetooth proxy. Cambiata via OTA il
+  # 2026-11-14 (esphome upload --partition-table, richiede allow_partition_access in ota)
+  partitions: partitions.csv
+  framework:
+    type: esp-idf
+
+psram:
+  mode: quad                    # 2 MB di PSRAM quad integrata
+  speed: 80MHz
+  # PSRAM garantita: il media player può dare più buffer al driver Wi-Fi (come nel Voice PE)
+  ignore_not_found: false
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+  logs:
+    sensor: WARN                # niente log a ogni aggiornamento dei sensori
+
+api:
+  id: api_id
+  encryption:
+    key: !secret api_encryption_key
+  on_client_connected:
+    - script.execute: control_leds
+  on_client_disconnected:
+    - script.execute: control_leds
+
+ota:
+  - platform: esphome
+    encryption: {}              # eredita la chiave dell'API (al posto della password, più leggera)
+    # Permette di aggiornare la tabella partizioni via OTA (esphome upload --partition-table)
+    allow_partition_access: true
+
+wifi:
+  id: wifi_id
+  on_connect:
+    - script.execute: control_leds
+  on_disconnect:
+    - script.execute: control_leds
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  manual_ip:
+    static_ip: 192.168.178.77
+    gateway: 192.168.178.1
+    subnet: 255.255.255.0
+  # Alimentato da rete + streaming audio: niente risparmio energetico (latenze e timeout API)
+  power_save_mode: none
+  # Segnale debole (circa -72 dBm): niente scansioni di roaming, che interrompono la connessione API
+  post_connect_roaming: false
+  # ESP32-S3 Super Mini: antenna ceramica debole; a piena potenza molti cloni lavorano peggio (prova 8.5dB)
+  output_power: 8.5dB
+  fast_connect: true
+  ap:
+    ssid: "${friendly_name} Fallback Hotspot"
+    password: !secret ap_password
+
+captive_portal:
+
+# Bluetooth proxy per Home Assistant. Wi-Fi e BLE condividono la radio: scansione con la finestra di default
+# di ESPHome (30 ms ogni 320 ms, circa il 9% del tempo). Se l'audio o il Wi-Fi ne soffrono, si toglie da qui.
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+
+bluetooth_proxy:
+  active: true
+
+globals:
+  # Fase dell'assistente (vedi substitutions): parte da "non pronto", come nel Voice PE
+  - id: voice_assistant_phase
+    type: int
+    restore_value: false
+    initial_value: ${voice_assist_not_ready_phase_id}
+  # Vero fino al primo collegamento di HA (o per 10 minuti dal boot)
+  - id: init_in_progress
+    type: bool
+    restore_value: false
+    initial_value: 'true'
+  # Vero con l'amplificatore acceso (audio_out_open), falso dopo audio_out_close
+  - id: amp_on
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  # Vero per 1 s dopo un tasto del volume: l'anello mostra il volume
+  - id: volume_touched
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  # Posizione della testa dell'animazione rotante (0..4, frazionaria): "Thinking" si ferma dove era arrivata
+  - id: led_animation_position
+    type: float
+    restore_value: false
+    initial_value: '0'
+  # Luminosità degli effetti dell'anello (0-1), decisa da control_leds come nel Voice PE
+  - id: va_brightness
+    type: float
+    restore_value: false
+    initial_value: '0.66'
+
+  - id: p_presses
+    type: int
+    initial_value: '0'
+  - id: p_pressed_at
+    type: uint32_t
+    initial_value: '0'  
+
+# Componenti dal repo GitHub, versione fissata dal tag (così l'app ESPHome di HA compila esattamente questa).
+# Per provare modifiche in locale: source: { type: local, path: components }, poi commit, nuovo tag e qui.
+external_components:
+  - source: github://MattiaBasso/esphome@v2026.12.01
+    components: [is31fl3218, max9860, vimar_leds]   # vedi i README nel repo
+    # voice_assistant e i2s_audio sono quelli ufficiali (da 2026.11.0). Le copie locali sono nel tag
+    # v2026.11.20.1; per tornarci: aggiungerle qui, e rimettere response_start_timeout (voice_assistant)
+    # e mclk_multiple: 768 al posto del lambda nell'on_boot (i2s_audio).
+
+# Gamma con tinta costante per gli effetti dell'anello (vimar_leds::dim(), dim_visible(), ...)
+vimar_leds:
+
+# ---------------------------------------------------------------- Bus
+
+i2c:
+  - id: i2c_codec_ui
+    sda: ${pin_i2c_codec_ui_sda}
+    scl: ${pin_i2c_codec_ui_scl}
+    frequency: 400kHz
+
+# ESP master I2S, MAX9860 slave. Microfono e speaker condividono la porta in full-duplex (ufficiale, da 2026.11.0):
+# RX e TX nascono insieme nel setup del bus e non vengono mai cancellati; l'RX guida i clock. Quando microfono e
+# speaker sono fermi tutti e due, i clock si fermano: il codec si sgancia ("PLL unlocked" nel log) e si
+# riaggancia quando ripartono (provato 31 volte su 31, 2026-11-20).
+i2s_audio:
+  - id: i2s_bus
+    i2s_mclk_pin: ${pin_i2s_mclk}
+    i2s_bclk_pin: ${pin_i2s_bclk}
+    i2s_lrclk_pin: ${pin_i2s_lrclk}
+    full_duplex: true           # microfono e speaker insieme
+
+# ---------------------------------------------------------------- Audio
+
+audio_dac:
+  - platform: max9860
+    id: codec
+    i2c_id: i2c_codec_ui
+    mclk_frequency: 12.288MHz
+    sample_rate: 16000
+    use_microphone: true
+    mic_preamp_gain: 20dB
+    agc_target: -12dB           # AGC del codec sulla PGA del microfono
+    # Interrupt di clipping (ADC/DAC) e di sblocco del PLL: il driver li scrive nel log
+    irq_pin:
+      number: ${pin_codec_irq}
+      mode: { input: true, pullup: true }
+
+microphone:
+  - platform: i2s_audio
+    id: i2s_mic
+    i2s_audio_id: i2s_bus
+    adc_type: external
+    i2s_din_pin: ${pin_i2s_din}
+    i2s_mode: primary
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    channel: left
+    mclk_multiple: 512          # uguale allo speaker (lo vuole il full-duplex); il 768 vero lo mette l'on_boot
+
+speaker:
+  - platform: i2s_audio
+    id: i2s_spk
+    i2s_audio_id: i2s_bus
+    audio_dac: codec
+    dac_type: external
+    i2s_dout_pin: ${pin_i2s_dout}
+    i2s_mode: primary
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    channel: mono
+    mclk_multiple: 512          # uguale al microfono; il 768 vero lo mette l'on_boot
+    # Come nel Voice PE: buffer piccolo (la bufferizzazione vera è nel media player) e nessun timeout.
+    # Non si ferma mai: lo gestisce il mixer (vedi audio_out_release). Senza audio manda silenzio; i clock I2S
+    # girano comunque per il microfono (full-duplex).
+    buffer_duration: 250ms
+    timeout: never
+
+  # Come nel Voice PE: annunci (risposte TTS) e musica entrano in un mixer davanti allo speaker, così la musica
+  # continua sotto la risposta e si può abbassare (ducking). Tutto è già a 16 kHz mono, il formato del MAX9860:
+  # i resampler del Voice PE qui non servono. Se lo speaker I2S è fermo, il mixer lo riavvia da solo (play()).
+  - platform: mixer
+    id: mixing_speaker
+    output_speaker: i2s_spk
+    num_channels: 1
+    task_stack_in_psram: true
+    source_speakers:
+      - id: announcement_mixing_input
+        timeout: never
+      - id: media_mixing_input
+        timeout: never
+
+# Risposte e musica vengono scaricate via HTTP in PSRAM e riprodotte da lì, invece che in streaming sull'API:
+# regge molto meglio il Wi-Fi instabile (come il Voice PE, che però ha 8 MB di PSRAM: qui buffer più piccoli).
+media_source:
+  - platform: audio_http
+    id: http_announcement_source
+    buffer_size: 150000         # circa 150 KB: diversi secondi di FLAC 16 kHz mono
+  - platform: audio_http
+    id: http_media_source
+    buffer_size: 200000         # circa 200 KB per la musica (Music Assistant)
+
+media_player:
+  - platform: speaker_source
+    id: media_out
+    name: "Media Player"
+    volume_initial: 0.5
+    volume_max: 0.8             # il 100% di HA = 80% del codec (-10 dB): a 1.0 era troppo forte, a 0.6 troppo basso
+    volume_increment: 0.05
+    announcement_pipeline:
+      format: FLAC              # il codec meno pesante da decodificare
+      sample_rate: 16000        # nativo del MAX9860: niente resampler
+      num_channels: 1
+      speaker: announcement_mixing_input
+      sources:
+        - http_announcement_source
+    media_pipeline:
+      format: FLAC
+      sample_rate: 16000
+      num_channels: 1           # un solo altoparlante
+      speaker: media_mixing_input
+      sources:
+        - http_media_source
+    # Full-duplex: la wake word resta attiva anche durante la riproduzione (musica di MA, annunci)
+    on_play:
+      - script.execute: audio_out_open
+    on_announcement:
+      - script.execute: audio_out_open
+      # Come nel Voice PE: la musica scende di 20 dB sotto l'annuncio
+      - mixer_speaker.apply_ducking:
+          id: media_mixing_input
+          decibel_reduction: 20
+          duration: ${ducking_fade_down}
+    on_state:
+      # Volume a 0 o muto: indicatore "silenzioso" sull'anello (come nel Voice PE)
+      - script.execute: control_leds
+      # Fine dell'annuncio e assistente fermo: la musica torna al volume pieno in 1 s (come nel Voice PE)
+      - if:
+          condition:
+            and:
+              - not:
+                  voice_assistant.is_running:
+              - not:
+                  media_player.is_announcing: media_out
+          then:
+            - mixer_speaker.apply_ducking:
+                id: media_mixing_input
+                decibel_reduction: 0
+                duration: ${ducking_fade_up}
+    # Musica in pausa: amplificatore spento come a riposo (riparte con on_play)
+    on_pause:
+      - if:
+          condition:
+            not:
+              script.is_running: audio_out_release
+          then:
+            - script.execute: audio_out_release
+    # on_idle scatta a ogni pubblicazione di stato (anche a ogni cambio di volume): si agisce solo se l'uscita
+    # è ancora aperta (amplificatore acceso; il codec può essere in mute perché il media player è muto)
+    on_idle:
+      - if:
+          condition:
+            and:
+              - not:
+                  script.is_running: audio_out_release
+              - lambda: return id(amp_on);
+          then:
+            - script.execute: audio_out_release
+
+# ---------------------------------------------------------------- Assistente vocale
+
+micro_wake_word:
+  id: mww
+  microphone: i2s_mic
+  models:
+    - model: alexa              # la parola originale del prodotto
+  # vad: tolto: con il VAD "Alexa" non veniva più rilevata (dalle 23:13), nemmeno da vicino
+  on_wake_word_detected:
+    # "Alexa" durante la musica: la musica scende di 20 dB (on_start), così lo STT la sente poco
+    - voice_assistant.start:
+        wake_word: !lambda return wake_word;
+
+voice_assistant:
+  id: va
+  microphone: i2s_mic
+  media_player: media_out
+  micro_wake_word: mww
+  # La sintesi vocale di HA può impiegare più di 2 s: senza questa attesa la risposta viene data per finita e,
+  # in una conversazione continua, il microfono riparte e la risposta si perde. Default ufficiale 15 s; qui 30 s
+  # come con la vecchia copia locale (response_start_timeout).
+  tts_playback_start_timeout: 30s
+  # LED: stessa logica del Voice PE (la fase si aggiorna qui, control_leds sceglie l'animazione)
+  on_client_connected:
+    - lambda: id(init_in_progress) = false;
+    - micro_wake_word.start:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
+    - script.execute: control_leds
+  on_client_disconnected:
+    - voice_assistant.stop:
+    - micro_wake_word.stop:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_not_ready_phase_id};
+    - script.execute: control_leds
+  # Wake word ferma per tutta la conversazione (la riavvia on_end): così la risposta TTS non la risveglia
+  # Come nel Voice PE: musica giù di 20 dB per tutta la conversazione (torna su in on_end)
+  on_start:
+    - micro_wake_word.stop:
+    - mixer_speaker.apply_ducking:
+        id: media_mixing_input
+        decibel_reduction: 20
+        duration: ${ducking_fade_down}
+  on_listening:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+    - script.execute: control_leds
+  on_stt_vad_start:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_listening_for_command_phase_id};
+    - script.execute: control_leds
+  on_stt_vad_end:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_thinking_phase_id};
+    - script.execute: control_leds
+  on_intent_progress:
+    - if:
+        condition:
+          # x non vuoto = URL del TTS in streaming già inviato al media player
+          lambda: return !x.empty();
+        then:
+          - lambda: id(voice_assistant_phase) = ${voice_assist_replying_phase_id};
+          - script.execute: control_leds
+  on_tts_start:
+    - if:
+        condition:
+          lambda: return id(voice_assistant_phase) != ${voice_assist_replying_phase_id};
+        then:
+          - lambda: id(voice_assistant_phase) = ${voice_assist_replying_phase_id};
+          - script.execute: control_leds
+  on_error:
+    # Come nel Voice PE: niente segnalazione per gli errori "innocui"
+    - if:
+        condition:
+          and:
+            - lambda: return !id(init_in_progress);
+            - lambda: return code != "duplicate_wake_up_detected" && code != "stt-no-text-recognized";
+        then:
+          - lambda: id(voice_assistant_phase) = ${voice_assist_error_phase_id};
+          - script.execute: control_leds
+  on_end:
+    - wait_until:
+        not:
+          voice_assistant.is_running:
+    # L'assistente ha già aspettato la risposta (tts_playback_start_timeout): qui solo i casi anomali,
+    # cioè risposta partita in extremis (aspettiamo che finisca) o download mai partito (lo annulliamo)
+    - wait_until:
+        condition:
+          media_player.is_announcing: media_out
+        timeout: 1s
+    - if:
+        condition:
+          media_player.is_announcing: media_out
+        then:
+          - wait_until:
+              condition:
+                not:
+                  media_player.is_announcing: media_out
+              timeout: 60s
+          - if:
+              condition:
+                media_player.is_announcing: media_out
+              then:
+                - logger.log:
+                    level: WARN
+                    format: "Risposta bloccata (download fermo?): stop del media player"
+                - media_player.stop:
+                    id: media_out
+                    announcement: true
+                - delay: 500ms
+        else:
+          # Mai partita (o già finita): annulla un eventuale download in sospeso, così non parte
+          # più tardi, a microfono già ripartito, e non suoni sopra l'ascolto
+          - media_player.stop:
+              id: media_out
+              announcement: true
+          - delay: 500ms
+    # Di norma l'ha già avviato on_idle del media player: qui solo se serve, poi si aspetta che finisca
+    - if:
+        condition:
+          not:
+            script.is_running: audio_out_release
+        then:
+          - script.execute: audio_out_release
+    - script.wait: audio_out_release
+    # La musica (se c'è) torna al volume pieno in 1 s
+    - mixer_speaker.apply_ducking:
+        id: media_mixing_input
+        decibel_reduction: 0
+        duration: ${ducking_fade_up}
+    # Se è finita per un errore, l'animazione d'errore resta ancora 1 s
+    - if:
+        condition:
+          lambda: return id(voice_assistant_phase) == ${voice_assist_error_phase_id};
+        then:
+          - delay: 1s
+    - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
+    - script.execute: control_leds
+    - micro_wake_word.start:
+
+# ---------------------------------------------------------------- Tasti e LED
+
+pca9554:
+  - id: io_expander             # TCA9554A
+    i2c_id: i2c_codec_ui
+    address: 0x38
+    pin_count: 8
+    # Con l'INT l'espansore si rilegge solo quando cambia un tasto (senza: una lettura I2C a ogni loop)
+    interrupt_pin:
+      number: ${pin_expander_int}
+      mode: { input: true, pullup: true }
+
+is31fl3218:
+  id: led_driver
+  i2c_id: i2c_codec_ui
+
+output:
+  - platform: gpio
+    id: amp_enable              # PAM8304, gestito da audio_out_open/close
+    pin: ${pin_amp_enable}
+  # Relè della luce: lo comanda la light "Luce" (on/off)
+  - platform: gpio
+    id: relay_out
+    pin: ${pin_relay}
+  # Colore della light "Luce": queste uscite non pilotano niente, il colore va alle luci dei tasti
+  - { platform: template, id: relay_color_r, type: float, write_action: [lambda: (void) state;] }
+  - { platform: template, id: relay_color_g, type: float, write_action: [lambda: (void) state;] }
+  - { platform: template, id: relay_color_b, type: float, write_action: [lambda: (void) state;] }
+
+# IS31FL3218: 6 LED RGB, canali in ordine B, R, G. LED 0-1 sui tasti del relè, LED 2-5 sull'anello.
+light:
+  # La luce comandata dal relè. On/off = relè (e luci dei tasti); colore e luminosità = luci dei tasti.
+  - platform: rgb
+    id: relay_light
+    name: "Luce"
+    icon: "mdi:lightbulb"
+    red: relay_color_r
+    green: relay_color_g
+    blue: relay_color_b
+    default_transition_length: 0ms
+    restore_mode: RESTORE_DEFAULT_OFF
+    initial_state:
+      color_mode: rgb
+      brightness: 100%
+      red: 100%
+      green: 100%
+      blue: 100%
+    on_turn_on:
+      - output.turn_on: relay_out
+      - script.execute: relay_leds_on
+    on_turn_off:
+      - output.turn_off: relay_out
+      - light.turn_off: relay_leds
+    # Colore o luminosità cambiati a luce accesa: le luci dei tasti si aggiornano
+    on_state:
+      - if:
+          condition:
+            light.is_on: relay_light
+          then:
+            - script.execute: relay_leds_on
+
+  - platform: is31fl3218
+    id: relay_leds              # luci dei tasti: seguono la light "Luce", non esposte
+    default_transition_length: 100ms
+    leds:
+      - { blue: 0, red: 1, green: 2 }
+      - { blue: 3, red: 4, green: 5 }
+
+  # Anello "hardware". Non esposto: lo usano le due partizioni qui sotto (come nel Voice PE).
+  # Se la rotazione non segue l'anello, basta cambiare l'ordine dei LED qui.
+  - platform: is31fl3218
+    id: leds_internal
+    default_transition_length: 0ms
+    leds:
+      - { blue: 6, red: 7, green: 8 }
+      - { blue: 9, red: 10, green: 11 }
+      - { blue: 12, red: 13, green: 14 }
+      - { blue: 15, red: 16, green: 17 }
+
+  # Come il "LED Ring" del Voice PE: il colore (e la luminosità, minimo 20%) vale sempre per le animazioni
+  # dell'assistente, anche a light spenta; accesa, l'anello resta acceso a riposo con quel colore.
+  - platform: partition
+    id: led_ring
+    name: "LED Ring"
+    entity_category: config
+    icon: "mdi:circle-outline"
+    default_transition_length: 0ms
+    restore_mode: RESTORE_DEFAULT_OFF
+    initial_state:
+      color_mode: rgb
+      brightness: 66%
+      red: 9.4%
+      green: 73.3%
+      blue: 94.9%
+    segments:
+      - id: leds_internal
+        from: 0
+        to: 3
+
+  # Anello dell'assistente (non esposto): lo comanda solo control_leds.
+  # gamma_correct 1.0: la gamma la applicano gli effetti (vimar_leds::dim), così la tinta non cambia quando un LED
+  # sfuma. La luminosità la decide control_leds (va_brightness); la light resta sempre al 100%.
+  - platform: partition
+    id: voice_assistant_leds
+    internal: true
+    default_transition_length: 0ms
+    gamma_correct: 1.0
+    segments:
+      - id: leds_internal
+        from: 0
+        to: 3
+    # Con 4 LED una cometa con la coda (testa più 2 LED a sfumare) rende la rotazione meglio delle due
+    # teste opposte del Voice PE (che su 12 LED ne accende 6); il movimento è continuo (sfuma tra un LED e
+    # il successivo).
+    effects:
+      - addressable_lambda:
+          name: "Waiting for Command"     # rotazione oraria lenta
+          update_interval: 30ms
+          lambda: |-
+            static uint32_t last_ms = 0;
+            const uint32_t now = millis();
+            if (initial_run)
+              last_ms = now;
+            const int n = it.size();
+            const float period_ms = 1600.0f;   // un giro
+            float &pos = id(led_animation_position);
+            pos = fmodf(pos + n * (now - last_ms) / period_ms, n);
+            last_ms = now;
+            const Color color = vimar_leds::base_color(id(led_ring));
+            for (int i = 0; i < n; i++) {
+              const float d = fmodf(pos - i + n, n);             // distanza dietro la testa
+              const float k = d >= n - 1 ? d - (n - 1)            // LED davanti: si accende
+                                         : std::max(0.0f, 1.0f - 0.45f * d);  // testa e coda
+              it[i] = vimar_leds::dim(color, k, id(va_brightness));
+            }
+      - addressable_lambda:
+          name: "Listening For Command"   # rotazione oraria veloce
+          update_interval: 30ms
+          lambda: |-
+            static uint32_t last_ms = 0;
+            const uint32_t now = millis();
+            if (initial_run)
+              last_ms = now;
+            const int n = it.size();
+            const float period_ms = 800.0f;
+            float &pos = id(led_animation_position);
+            pos = fmodf(pos + n * (now - last_ms) / period_ms, n);
+            last_ms = now;
+            const Color color = vimar_leds::base_color(id(led_ring));
+            for (int i = 0; i < n; i++) {
+              const float d = fmodf(pos - i + n, n);
+              const float k = d >= n - 1 ? d - (n - 1) : std::max(0.0f, 1.0f - 0.45f * d);
+              it[i] = vimar_leds::dim(color, k, id(va_brightness));
+            }
+      - addressable_lambda:
+          name: "Thinking"                # la rotazione si ferma, due LED opposti lampeggiano
+          update_interval: 20ms
+          lambda: |-
+            const int n = it.size();
+            const int head = static_cast<int>(lroundf(id(led_animation_position))) % n;
+            const float t = (millis() % 400) / 400.0f;           // un lampeggio ogni 400 ms
+            const float k = t < 0.5f ? 1.0f - 2.0f * t : 2.0f * t - 1.0f;
+            const Color color = vimar_leds::base_color(id(led_ring));
+            for (int i = 0; i < n; i++)
+              it[i] = (i == head || i == (head + n / 2) % n) ? vimar_leds::dim(color, k, id(va_brightness)) : Color::BLACK;
+      - addressable_lambda:
+          name: "Replying"                # rotazione antioraria veloce
+          update_interval: 30ms
+          lambda: |-
+            static uint32_t last_ms = 0;
+            const uint32_t now = millis();
+            if (initial_run)
+              last_ms = now;
+            const int n = it.size();
+            const float period_ms = 800.0f;
+            float &pos = id(led_animation_position);
+            pos = fmodf(pos - n * (now - last_ms) / period_ms + n, n);
+            last_ms = now;
+            const Color color = vimar_leds::base_color(id(led_ring));
+            for (int i = 0; i < n; i++) {
+              const float d = fmodf(i - pos + n, n);              // coda dall'altra parte
+              const float k = d >= n - 1 ? d - (n - 1) : std::max(0.0f, 1.0f - 0.45f * d);
+              it[i] = vimar_leds::dim(color, k, id(va_brightness));
+            }
+      - addressable_lambda:
+          name: "Error"                   # tutto rosso, pulsazione veloce
+          update_interval: 20ms
+          lambda: |-
+            const float t = (millis() % 400) / 400.0f;
+            const float k = t < 0.5f ? 1.0f - 2.0f * t : 2.0f * t - 1.0f;
+            for (int i = 0; i < it.size(); i++)
+              it[i] = vimar_leds::dim(Color(255, 0, 0), k, id(va_brightness));
+      - addressable_lambda:
+          # Microfono in mute: LED 3 rosso (in alto a sinistra, lo spicchio del microfono; nel Voice PE si
+          # accendono quelli vicino ai microfoni). Media player a volume 0 o muto: LED 0 rosso (in alto a
+          # destra, come nella barra del volume; nel Voice PE quello vicino all'altoparlante). Gli altri LED
+          # hanno il colore del LED Ring se è acceso (come nel Voice PE).
+          name: "Muted or Silent"
+          update_interval: 50ms
+          lambda: |-
+            const float br = id(va_brightness);
+            const Color muted_color = vimar_leds::dim(Color(255, 0, 0), 1.0f, br);
+            const Color color = id(led_ring).current_values.is_on()
+                                    ? vimar_leds::dim(vimar_leds::base_color(id(led_ring)), 1.0f, br)
+                                    : Color::BLACK;
+            for (int i = 0; i < it.size(); i++)
+              it[i] = color;
+            if (id(i2s_mic)->get_mute_state())
+              it[3] = muted_color;
+            if (id(media_out).volume == 0.0f || id(media_out).is_muted())
+              it[0] = muted_color;
+      - addressable_lambda:
+          name: "Volume Display"          # barra del volume dal LED 0; a volume 0 il LED 0 è rosso
+          update_interval: 50ms
+          lambda: |-
+            const int n = it.size();
+            const float br = id(va_brightness);
+            const Color color = vimar_leds::base_color(id(led_ring));
+            const float ratio = n * id(media_out).volume;
+            // Ogni LED copre 1/4 del volume; il LED parziale parte dal minimo visibile, così ogni click si vede
+            // (con dim() i primi 2 click di ogni LED restavano spenti a luminosità basse)
+            for (int i = 0; i < n; i++)
+              it[i] = vimar_leds::dim_visible(color, std::clamp(ratio - i, 0.0f, 1.0f), br);
+            if (id(media_out).volume == 0.0f)
+              it[0] = vimar_leds::dim(Color(255, 0, 0), 1.0f, br);
+      - addressable_lambda:
+          name: "Center Button Touched"   # tasto assistente premuto: anello pieno
+          update_interval: 50ms
+          lambda: |-
+            const Color color = vimar_leds::dim(vimar_leds::base_color(id(led_ring)), 1.0f, id(va_brightness));
+            for (int i = 0; i < it.size(); i++)
+              it[i] = color;
+      - addressable_lambda:
+          name: "Startup Failed"          # codec non partito: LED 0 e 2 rossi fissi
+          update_interval: 1s
+          lambda: |-
+            const Color red = vimar_leds::dim(Color(255, 0, 0), 1.0f, id(va_brightness));
+            for (int i = 0; i < it.size(); i++)
+              it[i] = (i % 2) ? Color::BLACK : red;
+      - addressable_lambda:
+          name: "Solid"                   # colore impostato sulla light, fisso
+          update_interval: 1s
+          lambda: |-
+            const Color color = vimar_leds::dim(current_color, 1.0f, id(va_brightness));
+            for (int i = 0; i < it.size(); i++)
+              it[i] = color;
+      - addressable_lambda:
+          # Come addressable_twinkle (LED che si accendono a caso e sfumano), ma con la tinta costante
+          name: "Twinkle"
+          update_interval: 30ms
+          lambda: |-
+            static float level[8] = {};
+            if (initial_run)
+              std::fill(std::begin(level), std::end(level), 0.0f);
+            for (int i = 0; i < it.size() && i < 8; i++) {
+              level[i] *= 0.93f;
+              if (level[i] < 0.05f && random_float() < 0.04f)
+                level[i] = 1.0f;
+              it[i] = vimar_leds::dim(current_color, level[i], id(va_brightness));
+            }
+
+# Tasti del TCA9554A: agiscono in locale (non esposti a HA)
+binary_sensor:
+  - platform: gpio
+    id: key_mute
+    pin: { pca9554: io_expander, number: 0, mode: { input: true }, inverted: true }
+    on_press:
+      - switch.toggle: mic_mute
+  - platform: gpio
+    id: key_assist
+    pin: { pca9554: io_expander, number: 1, mode: { input: true }, inverted: true }
+    on_click:
+      - button.press: assist_button
+    # Come il tasto centrale del Voice PE: anello pieno finché è premuto
+    on_state:
+      - script.execute: control_leds
+  - platform: gpio
+    id: key_volume_down
+    pin: { pca9554: io_expander, number: 2, mode: { input: true }, inverted: true }
+    on_click:
+      - media_player.volume_down: media_out
+      - script.execute: show_volume
+  - platform: gpio
+    id: key_volume_up
+    pin: { pca9554: io_expander, number: 3, mode: { input: true }, inverted: true }
+    on_click:
+      - media_player.volume_up: media_out
+      - script.execute: show_volume
+  - platform: gpio
+    id: key_light_on
+    pin: { pca9554: io_expander, number: 4, mode: { input: true }, inverted: true }
+    on_click:
+      - light.turn_on: relay_light
+  - platform: gpio
+    id: key_light_off
+    pin: { pca9554: io_expander, number: 5, mode: { input: true }, inverted: true }
+    on_click:
+      - light.turn_off: relay_light
+
+  - platform: gpio
+    id: p_input
+    name: "Pulsante P"
+    pin:
+      number: GPIO7
+      inverted: true              # basso = fase presente su P
+      mode:
+        input: true
+        pullup: true              # il livello lo dà il blocco; il pull-up interno (~45 kΩ) evita il pin
+                                  # flottante quando il filo è staccato (prova A del 2026-11-23)
+    # Polling: a interrupt, le pressioni rapide (rimbalzi del contatto a 230 V, fronti lenti dell'uscita del
+    # blocco) davano una raffica di interrupt e il reset del task watchdog (2026-11-23 16:07, su powerbank)
+    use_interrupt: false
+    filters:
+      # Il polling (circa 16 ms) sui 50 Hz va in aliasing: anche con P premuto fino a 2 campioni alti di fila
+      # (32 ms). 60 ms coprono quei buchi.
+      - delayed_off: 60ms
+      - delayed_on: 50ms          # rimbalzi e picchi brevi non contano come pressione
+    on_press:
+      - lambda: |-
+          id(p_presses)++;
+          id(p_pressed_at) = millis();
+          ESP_LOGI("p", "P premuto (pressione n. %d)", id(p_presses));
+      - light.toggle: relay_light # come in stand alone: ogni pressione di P fa ON/OFF del relè
+    on_release:
+      - lambda: |-
+          ESP_LOGI("p", "P rilasciato dopo %u ms", (unsigned) (millis() - id(p_pressed_at)));
+
+# ---------------------------------------------------------------- Entità Home Assistant
+
+switch:
+  - platform: template
+    id: mic_mute
+    name: "Mute"
+    icon: mdi:microphone-off
+    restore_mode: ALWAYS_OFF
+    lambda: return id(i2s_mic)->get_mute_state();
+    turn_on_action:
+      - microphone.mute: i2s_mic
+      - script.execute: control_leds
+    turn_off_action:
+      - microphone.unmute: i2s_mic
+      - script.execute: control_leds
+
+# Regolazioni di microfono e I2S, tarate durante le prove: non esposte a HA (per ritararle basta togliere
+# internal: true). Il preamplificatore è analogico; l'AGC del codec aggiunge fino a 20 dB di PGA per portare
+# la voce al target.
+select:
+  - platform: template
+    id: mic_preamp_select
+    internal: true
+    # 30 dB non è utilizzabile su questo HAT: il preamplificatore satura e il segnale sparisce (-85 dBFS)
+    options: ["0 dB", "20 dB"]
+    initial_option: "20 dB"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: id(codec)->set_mic_preamp_gain_db(atoi(x.c_str()));
+
+  # I clock I2S sui fili volanti disturbano il Wi-Fi (ping: 4% persi a microfono fermo, 36-48% acceso
+  # a 20 mA, 0% a 5 mA). Fronti troppo lenti però possono far leggere bit sbagliati al codec.
+  # Il driver I2S non reimposta il pilotaggio dei pin.
+  - platform: template
+    id: i2s_drive_select
+    internal: true
+    options: ["5 mA", "10 mA", "20 mA", "40 mA"]
+    initial_option: "5 mA"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: |-
+          const auto cap = static_cast<gpio_drive_cap_t>(i);  // 0 = ~5 mA ... 3 = ~40 mA
+          // MCLK, BCLK, LRCLK, DOUT (vedi substitutions)
+          for (gpio_num_t pin : {GPIO_NUM_8, GPIO_NUM_9, GPIO_NUM_11, GPIO_NUM_12})
+            gpio_set_drive_capability(pin, cap);
+          ESP_LOGD("i2s_drive", "Pilotaggio clock I2S: %s", x.c_str());
+
+number:
+  - platform: template
+    id: mic_agc_target
+    internal: true
+    unit_of_measurement: dBFS
+    min_value: -18
+    max_value: -3
+    step: 1
+    initial_value: -12
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: id(codec)->set_agc_target(static_cast<int8_t>(x));
+
+button:
+  - platform: restart
+    name: "Reboot"
+    entity_category: config
+    disabled_by_default: true
+  - platform: template
+    id: assist_button           # usato dal tasto; da HA si avvia con assist_satellite.start_conversation
+    internal: true
+    on_press:
+      - if:
+          condition: voice_assistant.is_running
+          then:
+            - voice_assistant.stop:
+          else:
+            - voice_assistant.start:
+
+# Solo log (heap, motivo del reset); nessun sensore esposto
+debug:
+  update_interval: 30s
+
+# ---------------------------------------------------------------- Script
+
+script:
+  # Luci dei tasti con colore e luminosità della light "Luce"
+  - id: relay_leds_on
+    mode: restart
+    then:
+      - light.turn_on:
+          id: relay_leds
+          red: !lambda return id(relay_light).current_values.get_red();
+          green: !lambda return id(relay_light).current_values.get_green();
+          blue: !lambda return id(relay_light).current_values.get_blue();
+          brightness: !lambda return id(relay_light).current_values.get_brightness();
+
+  # Accensione senza "toc": DAC in mute -> amplificatore acceso -> unmute (al volume impostato).
+  # on_play scatta a ogni pubblicazione di stato durante la riproduzione (anche al mute da HA): l'unmute
+  # rispetta il mute del media player, che arriva allo speaker I2S (altrimenti il mute si annullava subito).
+  - id: audio_out_open
+    mode: restart
+    then:
+      - lambda: id(amp_on) = true;
+      - output.turn_on: amp_enable
+      - delay: 150ms
+      - if:
+          condition:
+            lambda: return !id(i2s_spk)->get_mute_state();
+          then:
+            - audio_dac.mute_off: codec
+
+  - id: audio_out_close
+    then:
+      - audio_dac.mute_on: codec
+      - delay: 100ms
+      - output.turn_off: amp_enable
+      - lambda: id(amp_on) = false;
+
+  # Fine riproduzione: codec in mute e amplificatore spento. Non fa nulla se c'è ancora audio in corso
+  # (annuncio o musica). Lo speaker I2S NON si ferma a mano: lo gestisce il mixer. Fermarlo sotto il mixer
+  # butta i frame che il mixer conta come "da riprodurre": l'ingresso resta bloccato in STOPPING e il media
+  # player smette di accettare comandi ("Queue full, command dropped", 2026-11-14 17:46).
+  # Il media player va in IDLE quando il decoder ha finito, non quando l'audio è uscito: nel mixer e nel
+  # ring buffer dello speaker (250 ms) c'è ancora la coda della frase. Prima del mute si aspetta che si
+  # svuotino, più 100 ms per i DMA (5 x 10 ms); altrimenti l'ultima parola veniva tagliata (2026-11-15).
+  - id: audio_out_release
+    mode: single
+    then:
+      - wait_until:
+          condition:
+            lambda: |-
+              return !id(announcement_mixing_input)->has_buffered_data() &&
+                     !id(media_mixing_input)->has_buffered_data() &&
+                     !id(i2s_spk)->has_buffered_data();
+          timeout: 2s
+      - delay: 100ms
+      - if:
+          condition:
+            or:
+              - media_player.is_announcing: media_out
+              - media_player.is_playing: media_out
+          then:
+            - logger.log: "Riproduzione ancora in corso: amplificatore lasciato acceso"
+          else:
+            - script.execute: audio_out_close
+            - script.wait: audio_out_close
+
+  # ---------------------------------------------------------------- LED (logica del Voice PE)
+  # Script principale: sceglie l'animazione in base a stato di avvio, connessione e fase dell'assistente.
+  # Va richiamato a ogni cambio di una di queste condizioni.
+  - id: control_leds
+    then:
+      - lambda: |-
+          if (id(codec).is_failed()) {
+            id(control_leds_startup_failed).execute();
+          } else if (id(init_in_progress)) {
+            id(control_leds_init_state).execute();
+          } else if (!id(wifi_id).is_connected() || !id(api_id).is_connected()) {
+            id(control_leds_no_ha_connection_state).execute();
+          } else if (id(key_assist).state) {
+            id(control_leds_center_button_touched).execute();
+          } else if (id(volume_touched)) {
+            id(control_leds_volume_touched).execute();
+          } else if (id(voice_assistant_phase) == ${voice_assist_waiting_for_command_phase_id}) {
+            id(control_leds_phase_effect).execute("Waiting for Command");
+          } else if (id(voice_assistant_phase) == ${voice_assist_listening_for_command_phase_id}) {
+            id(control_leds_phase_effect).execute("Listening For Command");
+          } else if (id(voice_assistant_phase) == ${voice_assist_thinking_phase_id}) {
+            id(control_leds_phase_effect).execute("Thinking");
+          } else if (id(voice_assistant_phase) == ${voice_assist_replying_phase_id}) {
+            id(control_leds_phase_effect).execute("Replying");
+          } else if (id(voice_assistant_phase) == ${voice_assist_error_phase_id}) {
+            id(control_leds_error_phase).execute();
+          } else if (id(voice_assistant_phase) == ${voice_assist_not_ready_phase_id}) {
+            id(control_leds_no_ha_connection_state).execute();
+          } else if (id(i2s_mic)->get_mute_state() || id(media_out).volume == 0.0f || id(media_out).is_muted()) {
+            id(control_leds_phase_effect).execute("Muted or Silent");
+          } else {
+            id(control_leds_idle_phase).execute();
+          }
+
+  # voice_assistant_leds resta sempre al 100% (gamma_correct 1.0): la luminosità va in va_brightness e la
+  # applicano gli effetti con la gamma
+
+  # Codec non partito: LED 0 e 2 rossi fissi
+  - id: control_leds_startup_failed
+    then:
+      - lambda: id(va_brightness) = 0.4f;
+      - light.turn_on:
+          id: voice_assistant_leds
+          brightness: 100%
+          effect: "Startup Failed"
+
+  # Avvio: scintillio azzurro se il Wi-Fi è collegato, altrimenti bianco caldo fisso
+  - id: control_leds_init_state
+    then:
+      - lambda: id(va_brightness) = 0.66f;
+      - if:
+          condition:
+            wifi.connected:
+          then:
+            - light.turn_on:
+                id: voice_assistant_leds
+                brightness: 100%
+                red: 9.4%
+                green: 73.3%
+                blue: 94.9%
+                effect: "Twinkle"
+          else:
+            - light.turn_on:
+                id: voice_assistant_leds
+                brightness: 100%
+                red: 100%
+                green: 89%
+                blue: 71%
+                effect: "Solid"
+
+  # Nessuna connessione con HA (anche durante gli aggiornamenti di HA): scintillio rosso
+  - id: control_leds_no_ha_connection_state
+    then:
+      - lambda: id(va_brightness) = 0.66f;
+      - light.turn_on:
+          id: voice_assistant_leds
+          brightness: 100%
+          red: 100%
+          green: 0%
+          blue: 0%
+          effect: "Twinkle"
+
+  # A riposo (in attesa della wake word): anello spento, oppure acceso se il LED Ring è acceso (Voice PE)
+  - id: control_leds_idle_phase
+    then:
+      - light.turn_off: voice_assistant_leds
+      - if:
+          condition:
+            light.is_on: led_ring
+          then:
+            - light.turn_on: led_ring
+
+  # Fasi dell'assistente e mute: effetto con la luminosità del LED Ring (minimo 20%)
+  - id: control_leds_phase_effect
+    parameters:
+      effect_name: string
+    then:
+      - lambda: id(va_brightness) = std::max(id(led_ring).current_values.get_brightness(), 0.2f);
+      - light.turn_on:
+          id: voice_assistant_leds
+          brightness: 100%
+          effect: !lambda return effect_name;
+
+  # Errore: pulsazione rossa veloce, un po' più luminosa
+  - id: control_leds_error_phase
+    then:
+      - lambda: id(va_brightness) = std::min(std::max(id(led_ring).current_values.get_brightness(), 0.2f) + 0.1f, 1.0f);
+      - light.turn_on:
+          id: voice_assistant_leds
+          brightness: 100%
+          effect: "Error"
+
+  - id: control_leds_center_button_touched
+    then:
+      - lambda: id(va_brightness) = std::min(std::max(id(led_ring).current_values.get_brightness(), 0.2f) + 0.1f, 1.0f);
+      - light.turn_on:
+          id: voice_assistant_leds
+          brightness: 100%
+          effect: "Center Button Touched"
+
+  - id: control_leds_volume_touched
+    then:
+      - lambda: id(va_brightness) = std::max(id(led_ring).current_values.get_brightness(), 0.2f);
+      - light.turn_on:
+          id: voice_assistant_leds
+          brightness: 100%
+          effect: "Volume Display"
+
+  # Tasto del volume: l'anello mostra il volume per 1 s (come la ghiera del Voice PE)
+  - id: show_volume
+    mode: restart
+    then:
+      - lambda: id(volume_touched) = true;
+      - script.execute: control_leds
+      - delay: 1s
+      - lambda: id(volume_touched) = false;
+      - script.execute: control_leds

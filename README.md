@@ -6,6 +6,16 @@ collegato alla scheda audio/UI originale (codec MAX9860, driver LED IS31FL3218).
 
 Versione di ESPHome di riferimento: **2026.11.0**.
 
+## Firmware completo
+
+`vimar-zombified.yaml` è la configurazione completa del Vimar (satellite vocale con wake word, media
+player, anello LED, tasti, relè, ingresso filare P) e usa `partitions.csv`. Per compilarla:
+
+1. copiare `vimar-zombified.yaml` e `partitions.csv` nella cartella di configurazione di ESPHome
+   (per esempio l'app ESPHome di Home Assistant);
+2. creare `secrets.yaml` a partire da `secrets.example.yaml`;
+3. adattare `manual_ip` e i pin nelle `substitutions` al proprio cablaggio.
+
 ## Uso
 
 ```yaml
