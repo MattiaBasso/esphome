@@ -1,2 +1,6 @@
 secrets.yaml
 .esphome/
+__pycache__/
+.zed/
+# Datasheet dei produttori: non ridistribuibili
+datasheest/

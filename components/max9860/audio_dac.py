@@ -15,7 +15,10 @@ ClipTrigger = max9860_ns.class_("ClipTrigger", automation.Trigger.template())
 PllUnlockTrigger = max9860_ns.class_("PllUnlockTrigger", automation.Trigger.template())
 
 CONF_MCLK_FREQUENCY = "mclk_frequency"
-CONF_USE_MICROPHONE = "use_microphone"
+CONF_USE_MICROPHONE = "use_microphone"  # replaced by microphone_inputs
+CONF_MICROPHONE_INPUTS = "microphone_inputs"
+CONF_MIC_LEFT_LEVEL = "mic_left_level"
+CONF_MIC_RIGHT_LEVEL = "mic_right_level"
 CONF_MIC_PREAMP_GAIN = "mic_preamp_gain"
 CONF_MIC_PGA_GAIN = "mic_pga_gain"
 CONF_AGC_TARGET = "agc_target"
@@ -30,6 +33,16 @@ MAX9860_PREAMP_GAIN_ENUM = {
     "20DB": max9860_preamp_gain.MAX9860_PREAMP_GAIN_20DB,
     "30DB": max9860_preamp_gain.MAX9860_PREAMP_GAIN_30DB,
 }
+
+max9860_mic_inputs = max9860_ns.enum("MAX9860MicInputs")
+MAX9860_MIC_INPUTS_ENUM = {
+    "none": max9860_mic_inputs.MAX9860_MIC_INPUTS_NONE,
+    "left": max9860_mic_inputs.MAX9860_MIC_INPUTS_LEFT,
+    "right": max9860_mic_inputs.MAX9860_MIC_INPUTS_RIGHT,
+    "both": max9860_mic_inputs.MAX9860_MIC_INPUTS_BOTH,
+}
+
+_ADC_LEVEL = cv.All(cv.decibel, cv.int_range(min=-12, max=3))
 
 
 def _validate_mclk(value):
@@ -55,7 +68,18 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_SAMPLE_RATE, default=16000): cv.int_range(
                 min=8000, max=48000
             ),
-            cv.Optional(CONF_USE_MICROPHONE, default=True): cv.boolean,
+            cv.Optional(CONF_USE_MICROPHONE): cv.invalid(
+                f"'{CONF_USE_MICROPHONE}' was replaced by '{CONF_MICROPHONE_INPUTS}': "
+                "'left' (was true), 'none' (was false), 'right' or 'both'"
+            ),
+            # Analog microphone inputs in use. 'right' and 'both' switch the I2S interface to stereo: the
+            # microphone must then read 'stereo' (or 'right'), while playback stays mono
+            cv.Optional(CONF_MICROPHONE_INPUTS, default="left"): cv.enum(
+                MAX9860_MIC_INPUTS_ENUM, lower=True
+            ),
+            # Digital level of each ADC (+3..-12 dB), to balance two microphones
+            cv.Optional(CONF_MIC_LEFT_LEVEL, default="0dB"): _ADC_LEVEL,
+            cv.Optional(CONF_MIC_RIGHT_LEVEL, default="0dB"): _ADC_LEVEL,
             cv.Optional(CONF_MIC_PREAMP_GAIN, default="20DB"): cv.enum(
                 MAX9860_PREAMP_GAIN_ENUM, upper=True
             ),
@@ -94,7 +118,9 @@ async def to_code(config: ConfigType) -> None:
 
     cg.add(var.set_mclk_frequency(int(config[CONF_MCLK_FREQUENCY])))
     cg.add(var.set_sample_rate(config[CONF_SAMPLE_RATE]))
-    cg.add(var.set_use_microphone(config[CONF_USE_MICROPHONE]))
+    cg.add(var.set_mic_inputs(config[CONF_MICROPHONE_INPUTS]))
+    cg.add(var.set_mic_left_level(config[CONF_MIC_LEFT_LEVEL]))
+    cg.add(var.set_mic_right_level(config[CONF_MIC_RIGHT_LEVEL]))
     cg.add(var.set_mic_preamp_gain(config[CONF_MIC_PREAMP_GAIN]))
     cg.add(var.set_mic_pga_gain(config[CONF_MIC_PGA_GAIN]))
     if CONF_AGC_TARGET in config:

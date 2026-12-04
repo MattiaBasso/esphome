@@ -37,21 +37,36 @@ inline constexpr uint8_t MAX9860_STATUS_SLD = 0x40;  // slew level detect (volum
 inline constexpr uint8_t MAX9860_STATUS_ULK = 0x20;  // digital PLL unlocked: audio data not reliable
 inline constexpr uint8_t MAX9860_IFACE_DDLY = 0x10;  // I2S: SDIN latched on the 2nd BCLK edge
 inline constexpr uint8_t MAX9860_IFACE_ADLY = 0x10;  // I2S: SDOUT valid on the 2nd BCLK edge
+// I2S stereo: SDOUT carries both record channels; the two playback slots are summed and halved into the mono DAC
+inline constexpr uint8_t MAX9860_IFACE_ST = 0x08;
 inline constexpr uint8_t MAX9860_PWR_SHDN = 0x80;
 inline constexpr uint8_t MAX9860_PWR_DACEN = 0x08;
 inline constexpr uint8_t MAX9860_PWR_ADCLEN = 0x02;
+inline constexpr uint8_t MAX9860_PWR_ADCREN = 0x01;
 
 inline constexpr uint8_t MAX9860_DVA_0DB = 0x06;  // +2 per dB of attenuation
 inline constexpr uint8_t MAX9860_DVA_MUTE = 0xBC;
-inline constexpr uint8_t MAX9860_ADC_LEVEL_0DB = 0x33;
+// ADCLL/ADCRL: code = 3 - level_dB, +3..-12 dB (Table 8 lists 0xC as -8 dB: a typo for -9 dB)
+inline constexpr int8_t MAX9860_ADC_LEVEL_MAX_DB = 3;
+inline constexpr int8_t MAX9860_ADC_LEVEL_MIN_DB = -12;
 inline constexpr uint8_t MAX9860_PGAM_0DB = 0x14;  // PGAM = 0x14 - gain_dB
-// AGC: release 625 ms, attack 12 ms, hold 50 ms (AGCSRC = left ADC)
+// AGC: release 625 ms, attack 12 ms, hold 50 ms
 inline constexpr uint8_t MAX9860_AGC_DEFAULT = 0x35;
+// AGCSRC: the AGC and noise gate measure the sum of both ADCs instead of the left one only
+inline constexpr uint8_t MAX9860_AGC_SRC_SUM = 0x80;
 
 enum MAX9860PreampGain : uint8_t {
   MAX9860_PREAMP_GAIN_0DB = 0x01,
   MAX9860_PREAMP_GAIN_20DB = 0x02,
   MAX9860_PREAMP_GAIN_30DB = 0x03,
+};
+
+/// Analog microphone inputs in use (bit 0 = left MICLP/MICLN, bit 1 = right MICRP/MICRN)
+enum MAX9860MicInputs : uint8_t {
+  MAX9860_MIC_INPUTS_NONE = 0x00,
+  MAX9860_MIC_INPUTS_LEFT = 0x01,
+  MAX9860_MIC_INPUTS_RIGHT = 0x02,
+  MAX9860_MIC_INPUTS_BOTH = 0x03,
 };
 
 /// MAX9860 as I2S slave, Normal clock mode (N divider, PLL off). The I2S master must provide an MCLK
@@ -74,7 +89,10 @@ class MAX9860 final : public audio_dac::AudioDac, public Component, public i2c::
   // Configuration
   void set_mclk_frequency(uint32_t mclk_frequency) { this->mclk_frequency_ = mclk_frequency; }
   void set_sample_rate(uint32_t sample_rate) { this->sample_rate_ = sample_rate; }
-  void set_use_microphone(bool use_microphone) { this->use_microphone_ = use_microphone; }
+  /// Which microphone inputs are powered and sent over I2S. The right input needs the I2S interface in stereo
+  /// (ST = 1): SDOUT then carries left and right, and the DAC plays the average of the two playback slots, so the
+  /// I2S master must send the mono stream in both slots (ESP-IDF mono TX with both slots enabled does).
+  void set_mic_inputs(MAX9860MicInputs mic_inputs) { this->mic_inputs_ = mic_inputs; }
   // Microphone settings: also usable at runtime (applied immediately once the codec is set up)
   void set_mic_preamp_gain(MAX9860PreampGain gain) {
     this->mic_preamp_gain_ = gain;
@@ -96,6 +114,16 @@ class MAX9860 final : public audio_dac::AudioDac, public Component, public i2c::
     this->agc_target_dbfs_ = std::max<int8_t>(-18, std::min<int8_t>(-3, target_dbfs));
     this->apply_mic_settings_();
   }
+  /// Digital level of each ADC, +3..-12 dB: balances two microphones of different sensitivity (the analog preamp
+  /// and PGA are shared by both inputs). Applied before the AGC measures the signal.
+  void set_mic_left_level(int8_t level_db) {
+    this->mic_left_level_db_ = clamp<int8_t>(level_db, MAX9860_ADC_LEVEL_MIN_DB, MAX9860_ADC_LEVEL_MAX_DB);
+    this->apply_adc_levels_();
+  }
+  void set_mic_right_level(int8_t level_db) {
+    this->mic_right_level_db_ = clamp<int8_t>(level_db, MAX9860_ADC_LEVEL_MIN_DB, MAX9860_ADC_LEVEL_MAX_DB);
+    this->apply_adc_levels_();
+  }
   void set_min_volume_db(int8_t min_volume_db) { this->min_volume_db_ = min_volume_db; }
 
   /// Optional IRQ pin (open drain, active low). Enables the clip detect and PLL unlock interrupts.
@@ -111,16 +139,22 @@ class MAX9860 final : public audio_dac::AudioDac, public Component, public i2c::
   void log_clip_summary_(uint32_t now, bool force);
 
   bool write_checked_(uint8_t reg, uint8_t value);
+  bool has_mic_input_(MAX9860MicInputs input) const { return (this->mic_inputs_ & input) != 0; }
   uint8_t mic_gain_reg_() const;
+  uint8_t adc_level_reg_() const;
+  uint8_t agc_reg_() const;
   void apply_mic_settings_();
+  void apply_adc_levels_();
   bool set_mute_state_(bool mute);
   uint8_t volume_to_dva_() const;
 
   uint32_t mclk_frequency_{12288000};
   uint32_t sample_rate_{16000};
-  bool use_microphone_{true};
+  MAX9860MicInputs mic_inputs_{MAX9860_MIC_INPUTS_LEFT};
   MAX9860PreampGain mic_preamp_gain_{MAX9860_PREAMP_GAIN_20DB};
   uint8_t mic_pga_gain_db_{0};
+  int8_t mic_left_level_db_{0};
+  int8_t mic_right_level_db_{0};
   bool agc_enabled_{false};
   int8_t agc_target_dbfs_{-12};
   int8_t min_volume_db_{-50};

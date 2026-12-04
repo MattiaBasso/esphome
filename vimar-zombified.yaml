@@ -29,6 +29,14 @@ substitutions:
   voice_assist_not_ready_phase_id: '10'
   voice_assist_error_phase_id: '11'
 
+# Diagnostica temporanea per le misure al banco (PIANO_MISURE.md), dallo stesso branch: togliere a prove finite
+packages:
+  diagnostica:
+    url: https://github.com/MattiaBasso/esphome
+    ref: doppio-microfono
+    files: [diagnostica.yaml]
+    refresh: 0s
+
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
@@ -43,7 +51,7 @@ esphome:
     - priority: 700
       then:
         - lambda: |-
-            id(i2s_mic)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
+            id(i2s_mics)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
             id(i2s_spk)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
     - priority: 375
       then:
@@ -165,11 +173,16 @@ globals:
     type: uint32_t
     initial_value: '0'  
 
-# Componenti dal repo GitHub, versione fissata dal tag (così l'app ESPHome di HA compila esattamente questa).
-# Per provare modifiche in locale: source: { type: local, path: components }, poi commit, nuovo tag e qui.
+# Componenti dal repo GitHub. PROVE IN CORSO: puntano al branch doppio-microfono, riletto a ogni compilazione
+# (refresh: 0s). A prove finite: merge, nuovo tag, e qui di nuovo source: github://MattiaBasso/esphome@<tag>
+# senza refresh. Per provare modifiche in locale: source: { type: local, path: components }.
 external_components:
-  - source: github://MattiaBasso/esphome@v2026.12.01
-    components: [is31fl3218, max9860, vimar_leds]   # vedi i README nel repo
+  - source:
+      type: git
+      url: https://github.com/MattiaBasso/esphome
+      ref: doppio-microfono
+    refresh: 0s
+    components: [is31fl3218, max9860, mic_mixer, vimar_leds]   # vedi i README nel repo
     # voice_assistant e i2s_audio sono quelli ufficiali (da 2026.11.0). Le copie locali sono nel tag
     # v2026.11.20.1; per tornarci: aggiungerle qui, e rimettere response_start_timeout (voice_assistant)
     # e mclk_multiple: 768 al posto del lambda nell'on_boot (i2s_audio).
@@ -204,25 +217,42 @@ audio_dac:
     i2c_id: i2c_codec_ui
     mclk_frequency: 12.288MHz
     sample_rate: 16000
-    use_microphone: true
-    mic_preamp_gain: 20dB
-    agc_target: -12dB           # AGC del codec sulla PGA del microfono
+    # Due microfoni: sinistro su MICLP/MICLN, destro su MICRP/MICRN. Con "both" l'I2S del codec passa in stereo:
+    # SDOUT porta i due canali; in riproduzione il DAC suona la media dei due slot, e lo speaker mono dell'ESP
+    # manda lo stesso campione su entrambi, quindi l'unica cassa suona come prima.
+    microphone_inputs: both
+    mic_preamp_gain: 20dB       # preamplificatore e PGA sono in comune ai due microfoni
+    agc_target: -12dB           # AGC del codec sulla PGA, misurato sulla somma dei due ADC
+    # Bilanciamento dei due microfoni (livello digitale di ogni ADC, +3..-12 dB): vedi mic_*_level_number
+    mic_left_level: 0dB
+    mic_right_level: 0dB
     # Interrupt di clipping (ADC/DAC) e di sblocco del PLL: il driver li scrive nel log
     irq_pin:
       number: ${pin_codec_irq}
       mode: { input: true, pullup: true }
 
 microphone:
+  # I due microfoni del MAX9860 (canale 0 = sinistro, 1 = destro). Non lo usa nessuno direttamente: passa da "mic".
   - platform: i2s_audio
-    id: i2s_mic
+    id: i2s_mics
     i2s_audio_id: i2s_bus
     adc_type: external
     i2s_din_pin: ${pin_i2s_din}
     i2s_mode: primary
     sample_rate: 16000
     bits_per_sample: 16bit
-    channel: left
+    channel: stereo             # lo speaker resta mono: il full-duplex non chiede lo stesso canale
     mclk_multiple: 512          # uguale allo speaker (lo vuole il full-duplex); il 768 vero lo mette l'on_boot
+
+  # Microfono mono usato da wake word e assistente: media dei due microfoni (o uno solo, vedi mic_mix_select).
+  # Il mute si applica qui.
+  - platform: mic_mixer
+    id: mic
+    microphone:
+      microphone: i2s_mics
+      channels: [0, 1]
+    mode: average
+    sample_rate: 16000
 
 speaker:
   - platform: i2s_audio
@@ -337,7 +367,7 @@ media_player:
 
 micro_wake_word:
   id: mww
-  microphone: i2s_mic
+  microphone: mic
   models:
     - model: alexa              # la parola originale del prodotto
   # vad: tolto: con il VAD "Alexa" non veniva più rilevata (dalle 23:13), nemmeno da vicino
@@ -348,7 +378,7 @@ micro_wake_word:
 
 voice_assistant:
   id: va
-  microphone: i2s_mic
+  microphone: mic
   media_player: media_out
   micro_wake_word: mww
   # La sintesi vocale di HA può impiegare più di 2 s: senza questa attesa la risposta viene data per finita e,
@@ -675,7 +705,7 @@ light:
                                     : Color::BLACK;
             for (int i = 0; i < it.size(); i++)
               it[i] = color;
-            if (id(i2s_mic)->get_mute_state())
+            if (id(mic)->get_mute_state())
               it[3] = muted_color;
             if (id(media_out).volume == 0.0f || id(media_out).is_muted())
               it[0] = muted_color;
@@ -803,12 +833,12 @@ switch:
     name: "Mute"
     icon: mdi:microphone-off
     restore_mode: ALWAYS_OFF
-    lambda: return id(i2s_mic)->get_mute_state();
+    lambda: return id(mic)->get_mute_state();
     turn_on_action:
-      - microphone.mute: i2s_mic
+      - microphone.mute: mic
       - script.execute: control_leds
     turn_off_action:
-      - microphone.unmute: i2s_mic
+      - microphone.unmute: mic
       - script.execute: control_leds
 
 # Regolazioni di microfono e I2S, tarate durante le prove: non esposte a HA (per ritararle basta togliere
@@ -844,7 +874,48 @@ select:
             gpio_set_drive_capability(pin, cap);
           ESP_LOGD("i2s_drive", "Pilotaggio clock I2S: %s", x.c_str());
 
+  # Come si combinano i due microfoni per wake word e assistente. "Media" migliora il rapporto segnale/rumore
+  # (fino a 3 dB sul rumore diffuso) per chi parla davanti al Vimar; "Sinistro"/"Destro" servono per confrontare i
+  # due microfoni. L'ordine delle opzioni segue mic_mixer::MixMode.
+  - platform: template
+    id: mic_mix_select
+    internal: true
+    options: ["Media", "Sinistro", "Destro"]
+    initial_option: "Media"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: id(mic)->set_mode(static_cast<mic_mixer::MixMode>(i));
+
 number:
+  # Bilanciamento dei due microfoni: livello digitale di ogni ADC del codec (+3..-12 dB), applicato prima dell'AGC.
+  # Preamplificatore e PGA sono in comune: se un microfono è più sensibile, qui si abbassa quello.
+  - platform: template
+    id: mic_left_level_number
+    internal: true
+    unit_of_measurement: dB
+    min_value: -12
+    max_value: 3
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: id(codec)->set_mic_left_level(static_cast<int8_t>(x));
+  - platform: template
+    id: mic_right_level_number
+    internal: true
+    unit_of_measurement: dB
+    min_value: -12
+    max_value: 3
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: id(codec)->set_mic_right_level(static_cast<int8_t>(x));
+
+
   - platform: template
     id: mic_agc_target
     internal: true
@@ -971,7 +1042,7 @@ script:
             id(control_leds_error_phase).execute();
           } else if (id(voice_assistant_phase) == ${voice_assist_not_ready_phase_id}) {
             id(control_leds_no_ha_connection_state).execute();
-          } else if (id(i2s_mic)->get_mute_state() || id(media_out).volume == 0.0f || id(media_out).is_muted()) {
+          } else if (id(mic)->get_mute_state() || id(media_out).volume == 0.0f || id(media_out).is_muted()) {
             id(control_leds_phase_effect).execute("Muted or Silent");
           } else {
             id(control_leds_idle_phase).execute();

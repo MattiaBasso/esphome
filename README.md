@@ -21,7 +21,7 @@ player, anello LED, tasti, relè, ingresso filare P) e usa `partitions.csv`. Per
 ```yaml
 external_components:
   - source: github://MattiaBasso/esphome@<tag>
-    components: [is31fl3218, max9860, vimar_leds]
+    components: [is31fl3218, max9860, mic_mixer, vimar_leds]
 ```
 
 `i2s_audio` e `voice_assistant` non servono più: da ESPHome 2026.11.0 il Vimar usa quelli ufficiali.
@@ -38,7 +38,7 @@ Le copie locali sono nei tag fino a `v2026.11.20.1`.
       - priority: 700
         then:
           - lambda: |-
-              id(i2s_mic)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
+              id(i2s_mics)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
               id(i2s_spk)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
   ```
 
@@ -52,8 +52,8 @@ esattamente la versione provata.
 
 ### `max9860`: codec audio MAX9860 (piattaforma `audio_dac`)
 
-Codec mono a 16 bit (I²C, indirizzo 0x10): DAC per l'altoparlante e ADC per il microfono, con
-preamplificatore, PGA e AGC del microfono.
+Codec a 16 bit (I²C, indirizzo 0x10): un DAC mono per l'altoparlante e due ADC per due microfoni
+(ingresso sinistro MICLP/MICLN, destro MICRP/MICRN), con preamplificatore, PGA e AGC in comune.
 
 ```yaml
 audio_dac:
@@ -61,10 +61,12 @@ audio_dac:
     id: codec
     mclk_frequency: 12.288MHz   # 10-60 MHz
     sample_rate: 16000
-    use_microphone: true
-    mic_preamp_gain: 20DB       # 0DB, 20DB, 30DB
+    microphone_inputs: left     # none, left, right, both
+    mic_preamp_gain: 20DB       # 0DB, 20DB, 30DB (in comune ai due ingressi)
     mic_pga_gain: 0dB           # 0-20 dB (ignorato se c'è agc_target)
     agc_target: -12dB           # facoltativo: attiva l'AGC del microfono (-18..-3 dB)
+    mic_left_level: 0dB         # livello digitale di ogni ADC, +3..-12 dB (bilanciamento)
+    mic_right_level: 0dB
     min_volume: -50dB           # volume 0% (il 100% è 0 dB)
     irq_pin: GPIOxx             # facoltativo: uscita IRQ (open drain, attiva bassa)
     on_clip:                    # clipping di ADC/DAC (al massimo una volta al secondo)
@@ -74,6 +76,51 @@ audio_dac:
 ```
 
 `on_clip` e `on_pll_unlock` richiedono `irq_pin`. Senza `irq_pin` il componente non usa il loop.
+
+`microphone_inputs` sostituisce `use_microphone` (`true` → `left`, `false` → `none`).
+
+- **`left`**: solo l'ingresso sinistro, interfaccia I²S mono.
+- **`right`** e **`both`**: accendono anche l'ADC destro e mettono l'interfaccia I²S in stereo (bit ST).
+  - SDOUT porta sinistro e destro, quindi il microfono `i2s_audio` deve leggere `stereo` (o `right`).
+  - In riproduzione il DAC, che è uno solo, suona la media dei due slot. Lo speaker `i2s_audio` con
+    `channel: mono` manda lo stesso campione su entrambi, quindi il volume non cambia.
+  - L'AGC misura la somma dei due ADC, perché la PGA che regola è in comune.
+
+Da lambda: `set_mic_preamp_gain_db()`, `set_mic_pga_gain()`, `set_agc_target()`, `set_mic_left_level()` e
+`set_mic_right_level()`.
+
+### `mic_mixer`: due microfoni in uno (piattaforma `microphone`)
+
+Wake word e assistente vocale accettano un solo canale. `mic_mixer` prende i due canali di un microfono
+stereo a 16 bit e ne fa uno mono, che si usa come un microfono qualsiasi (mute compreso). Modalità:
+
+- `average`, cioè (sinistro + destro) / 2. Per chi parla davanti ai due microfoni la voce arriva in fase e
+  mantiene il livello di un microfono solo, mentre il rumore non correlato (rumore proprio dei microfoni,
+  rumore diffuso della stanza) scende fino a 3 dB;
+- `left` o `right`, utili per confrontare i due microfoni.
+
+Il mixaggio gira nella callback del microfono sorgente, quindi non usa task né buffer propri (stessa
+struttura del `resampler` ufficiale).
+
+```yaml
+microphone:
+  - platform: i2s_audio
+    id: i2s_mics
+    channel: stereo
+    # ...
+  - platform: mic_mixer
+    id: mic
+    microphone:
+      microphone: i2s_mics
+      channels: [0, 1]          # 0 = sinistro, 1 = destro
+    mode: average               # average, left, right
+    sample_rate: 16000          # uguale alla sorgente (lo verifica la validazione)
+
+micro_wake_word:
+  microphone: mic
+
+# da lambda, anche durante l'ascolto: id(mic)->set_mode(mic_mixer::MIX_MODE_LEFT);
+```
 
 ### `is31fl3218`: driver LED IS31FL3218
 

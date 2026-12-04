@@ -62,8 +62,15 @@ void MAX9860::setup() {
   }
 
   uint8_t power = MAX9860_PWR_SHDN | MAX9860_PWR_DACEN;
-  if (this->use_microphone_)
+  if (this->has_mic_input_(MAX9860_MIC_INPUTS_LEFT))
     power |= MAX9860_PWR_ADCLEN;
+  if (this->has_mic_input_(MAX9860_MIC_INPUTS_RIGHT))
+    power |= MAX9860_PWR_ADCREN;
+
+  // With ST = 0 only the left record channel is transmitted, so the right input needs the stereo interface
+  uint8_t iface_2 = MAX9860_IFACE_ADLY;
+  if (this->has_mic_input_(MAX9860_MIC_INPUTS_RIGHT))
+    iface_2 |= MAX9860_IFACE_ST;
 
   // Configure while in shutdown (registers are retained in shutdown), then power up with the DAC muted
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_PWR_MAN, 0x00));
@@ -72,20 +79,16 @@ void MAX9860::setup() {
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_CLOCK_HIGH, (this->n_divider_ >> 8) & 0x7F));  // PLL = 0
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_CLOCK_LOW, this->n_divider_ & 0xFF));
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_IFACE_1, MAX9860_IFACE_DDLY));  // slave, I2S
-  MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_IFACE_2, MAX9860_IFACE_ADLY));  // I2S, mono
+  MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_IFACE_2, iface_2));  // I2S
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_VOICE_FILTER, avflt << 4));
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_DAC_ATTEN, MAX9860_DVA_MUTE));
-  MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_ADC_LEVEL, MAX9860_ADC_LEVEL_0DB));
+  MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_ADC_LEVEL, this->adc_level_reg_()));
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_DAC_GAIN, 0x00));  // 0 dB, sidetone off
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_MIC_GAIN, this->mic_gain_reg_()));
-  if (this->agc_enabled_) {
-    MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_MIC_AGC, MAX9860_AGC_DEFAULT));
-    // AGCTH: 0x0 = -3 dBFS ... 0xF = -18 dBFS; noise gate off
-    MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_NOISE_GATE, (-this->agc_target_dbfs_ - 3) & 0x0F));
-  } else {
-    MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_MIC_AGC, 0x00));
-    MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_NOISE_GATE, 0x00));
-  }
+  MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_MIC_AGC, this->agc_reg_()));
+  // AGCTH: 0x0 = -3 dBFS ... 0xF = -18 dBFS; noise gate off
+  MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_NOISE_GATE,
+                                            this->agc_enabled_ ? (-this->agc_target_dbfs_ - 3) & 0x0F : 0x00));
   MAX9860_ERROR_FAILED(this->write_checked_(MAX9860_REG_PWR_MAN, power));
 
   this->is_muted_ = true;
@@ -178,16 +181,34 @@ void MAX9860::log_clip_summary_(uint32_t now, bool force) {
 }
 
 uint8_t MAX9860::mic_gain_reg_() const {
-  if (!this->use_microphone_)
+  if (this->mic_inputs_ == MAX9860_MIC_INPUTS_NONE)
     return 0x00;  // PAM = 00 disables mic inputs and bias
+  // Preamp and PGA are shared by the left and right inputs
   return (this->mic_preamp_gain_ << 5) | (MAX9860_PGAM_0DB - this->mic_pga_gain_db_);
 }
 
+uint8_t MAX9860::adc_level_reg_() const {
+  const uint8_t left = MAX9860_ADC_LEVEL_MAX_DB - this->mic_left_level_db_;
+  const uint8_t right = MAX9860_ADC_LEVEL_MAX_DB - this->mic_right_level_db_;
+  return (right << 4) | left;
+}
+
+uint8_t MAX9860::agc_reg_() const {
+  if (!this->agc_enabled_)
+    return 0x00;
+  // The AGC drives the PGA shared by both inputs, so it measures every input in use: the left ADC alone, or the
+  // sum of both (also with the right input only, as the unused left ADC then adds nothing)
+  if (this->has_mic_input_(MAX9860_MIC_INPUTS_RIGHT))
+    return MAX9860_AGC_DEFAULT | MAX9860_AGC_SRC_SUM;
+  return MAX9860_AGC_DEFAULT;
+}
+
 void MAX9860::apply_mic_settings_() {
-  if (!this->configured_ || !this->use_microphone_)
+  if (!this->configured_ || this->mic_inputs_ == MAX9860_MIC_INPUTS_NONE)
     return;  // setup() writes the stored values
   bool ok = this->write_byte(MAX9860_REG_MIC_GAIN, this->mic_gain_reg_());
   if (this->agc_enabled_) {
+    ok &= this->write_byte(MAX9860_REG_MIC_AGC, this->agc_reg_());
     ok &= this->write_byte(MAX9860_REG_NOISE_GATE, (-this->agc_target_dbfs_ - 3) & 0x0F);
   }
   static const uint8_t PREAMP_DB[] = {0, 0, 20, 30};
@@ -195,20 +216,33 @@ void MAX9860::apply_mic_settings_() {
            this->mic_pga_gain_db_, this->agc_target_dbfs_, ok ? "" : " (I2C write failed)");
 }
 
+void MAX9860::apply_adc_levels_() {
+  if (!this->configured_)
+    return;  // setup() writes the stored values
+  const bool ok = this->write_byte(MAX9860_REG_ADC_LEVEL, this->adc_level_reg_());
+  ESP_LOGD(TAG, "Mic ADC level: left %d dB, right %d dB%s", this->mic_left_level_db_, this->mic_right_level_db_,
+           ok ? "" : " (I2C write failed)");
+}
+
 void MAX9860::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "MAX9860 Audio Codec:\n"
                 "  MCLK: %" PRIu32 " Hz (PSCLK %u)\n"
-                "  Sample Rate: %" PRIu32 " Hz (N = 0x%04X)\n"
-                "  Use Microphone: %s",
-                this->mclk_frequency_, this->psclk_, this->sample_rate_, this->n_divider_,
-                YESNO(this->use_microphone_));
-  if (this->use_microphone_) {
+                "  Sample Rate: %" PRIu32 " Hz (N = 0x%04X)",
+                this->mclk_frequency_, this->psclk_, this->sample_rate_, this->n_divider_);
+  static const char *const MIC_INPUTS[] = {"none", "left", "right", "both (I2S stereo)"};
+  ESP_LOGCONFIG(TAG, "  Microphone Inputs: %s", MIC_INPUTS[this->mic_inputs_ & 0x03]);
+  if (this->mic_inputs_ != MAX9860_MIC_INPUTS_NONE) {
     static const uint8_t PREAMP_DB[] = {0, 0, 20, 30};
     ESP_LOGCONFIG(TAG, "  Mic Preamp: %u dB, PGA: %u dB", PREAMP_DB[this->mic_preamp_gain_ & 0x03],
                   this->mic_pga_gain_db_);
+    if (this->has_mic_input_(MAX9860_MIC_INPUTS_LEFT))
+      ESP_LOGCONFIG(TAG, "  Mic Left ADC Level: %d dB", this->mic_left_level_db_);
+    if (this->has_mic_input_(MAX9860_MIC_INPUTS_RIGHT))
+      ESP_LOGCONFIG(TAG, "  Mic Right ADC Level: %d dB", this->mic_right_level_db_);
     if (this->agc_enabled_) {
-      ESP_LOGCONFIG(TAG, "  AGC target: %d dBFS", this->agc_target_dbfs_);
+      ESP_LOGCONFIG(TAG, "  AGC target: %d dBFS (%s)", this->agc_target_dbfs_,
+                    this->has_mic_input_(MAX9860_MIC_INPUTS_RIGHT) ? "sum of both ADCs" : "left ADC");
     }
   }
   ESP_LOGCONFIG(TAG, "  Volume range: %d..0 dB", this->min_volume_db_);
