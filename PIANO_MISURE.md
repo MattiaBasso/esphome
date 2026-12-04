@@ -70,7 +70,7 @@ A blocco spento D1, D2 e D3 risultano OL verso GND, 3.3 V e 5 V, come P. A blocc
 
 | # | Misura | Valore | Atteso / note | Sez. |
 |---|---|---|---|---|
-| 32 | Grattando vicino a un microfono, quale canale sale? (indica quale microfono fisico) | | | 5 |
+| 32 | Grattando vicino a un microfono, quale canale sale? (indica quale microfono fisico) | sale il **sinistro** (canale 0): +8…+25 dB sul destro per 9 s (15:33:57-34:06). Posizione fisica: da indicare | | 5 |
 | 33 | Rumore di fondo in silenzio, RMS sinistro (dB) | | | 5 |
 | 34 | Rumore di fondo in silenzio, RMS destro (dB) | | differenza > 3 dB = un microfono è più rumoroso | 5 |
 | 35 | Voce costante da 1 m, RMS sinistro (dB) | | | 5 |
@@ -80,6 +80,8 @@ A blocco spento D1, D2 e D3 risultano OL verso GND, 3.3 V e 5 V, come P. A blocc
 | 39 | Diag TCA9554A P7: sempre ON, sempre OFF o cambia (quando?) | | | 6 |
 
 Primo log con il firmware a due microfoni (`vimar-logs.txt`, 2026-12-04 15:19-15:26, condizioni non controllate): codec con entrambi gli ingressi, mixer in media, PLL agganciato, nessun errore. Su 918 finestre da 500 ms: RMS sinistro mediana −31.1 dB (minimo −45.0), destro −32.2 dB (minimo −45.1). Il sinistro è più alto di +1.2 dB in mediana (+0.2 / +1.5 dB al 10° / 90° percentile): sotto la soglia di 2 dB, per ora nessun bilanciamento. Cinque clip del codec (15:25:11, 15:26:21, 15:26:29), con picchi a 0 dBFS su entrambi i canali insieme: suoni forti, non attribuibili a un microfono solo.
+
+Secondo log (15:33-15:36): la prova della riga 32, poi due conversazioni. "Alexa" riconosciuta due volte (probabilità 0.95 media, 0.99 massima), trascrizione corretta ("Accendi la luce dello studio."). Sulla voce il sinistro è più alto di +0.4…+1.5 dB, come nel primo log. **Le risposte non si sentono per un problema di HA**: il TTS proxy di HA risponde HTTP 500 all'URL della risposta (`micro_decoder.http_client: HTTP error: 500`) dopo 20 s, e l'assistente chiude allo scadere dei 30 s di `tts_playback_start_timeout`. Il PLL del codec si sgancia mentre microfono e speaker sono fermi (atteso, vedi i commenti di `i2s_audio`) e si riaggancia alla ripartenza.
 
 ---
 
