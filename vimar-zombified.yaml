@@ -49,6 +49,13 @@ esphome:
             id(i2s_spk)->set_mclk_multiple(I2S_MCLK_MULTIPLE_768);
     - priority: 375
       then:
+        # Luci dei tasti: seguono la "Luce" ripristinata. Al ripristino on_turn_on le accende già, ma relay_leds fa
+        # il suo setup subito dopo e lo annullerebbe; qui (dopo il setup di tutte le light) si riallineano.
+        - if:
+            condition:
+              light.is_on: relay_light
+            then:
+              - script.execute: relay_leds_on
         - script.execute: control_leds
         # Se dopo 10 minuti HA non si è ancora collegato, si esce dall'animazione di avvio
         - delay: 10min
@@ -77,13 +84,6 @@ psram:
   speed: 80MHz
   # PSRAM garantita: il media player può dare più buffer al driver Wi-Fi (come nel Voice PE)
   ignore_not_found: false
-
-# Stato salvato in flash (light "Luce", LED Ring, volume, regolazioni): scritto 1 s dopo ogni modifica invece che
-# ogni 60 s (default). Con la luce accesa e poi la rete staccata entro un minuto lo stato si perdeva: lo stacco
-# della rete non passa da un riavvio ordinato, che salverebbe subito. Le scritture restano poche perché le light
-# che cambiano di continuo (voice_assistant_leds) non salvano lo stato.
-preferences:
-  flash_write_interval: 1s
 
 logger:
   hardware_uart: USB_SERIAL_JTAG
@@ -567,6 +567,7 @@ light:
 
   - platform: is31fl3218
     id: relay_leds              # luci dei tasti: seguono la light "Luce", non esposte
+    restore_mode: ALWAYS_OFF    # stato derivato dalla "Luce": lo riallinea l'on_boot, niente da salvare
     default_transition_length: 100ms
     leds:
       - { blue: 0, red: 1, green: 2 }
