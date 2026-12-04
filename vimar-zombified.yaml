@@ -82,7 +82,7 @@ logger:
 api:
   id: api_id
   encryption:
-    key: !secret api_encryption_key
+    key: !secret vimar_zombified__encryption_key
   on_client_connected:
     - script.execute: control_leds
   on_client_disconnected:
@@ -115,7 +115,7 @@ wifi:
   fast_connect: true
   ap:
     ssid: "${friendly_name} Fallback Hotspot"
-    password: !secret ap_password
+    password: !secret vimar_zombified__ap_password
 
 captive_portal:
 
