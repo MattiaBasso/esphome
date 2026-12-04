@@ -168,7 +168,8 @@ globals:
     initial_value: '0'  
 
 # Componenti dal repo GitHub, alla versione firmware_ref, riletti a ogni compilazione (refresh: 0s).
-# Solo quelli che ESPHome non ha: codec MAX9860, driver LED IS31FL3218, media dei due microfoni, gamma dei LED. Per provare modifiche in locale: source: { type: local, path: components }.
+# Solo quelli che ESPHome non ha: codec MAX9860, driver LED IS31FL3218, media dei due microfoni, gamma dei LED.
+# Per provare modifiche in locale: source: { type: local, path: components }.
 external_components:
   - source:
       type: git
