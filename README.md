@@ -9,10 +9,25 @@ Versione di ESPHome di riferimento: **2026.11.0**.
 ## Firmware completo
 
 `vimar-zombified.yaml` è la configurazione completa del Vimar (satellite vocale con wake word, media
-player, anello LED, tasti, relè, ingresso filare P) e usa `partitions.csv`. Per compilarla:
+player, anello LED, tasti, relè, ingresso filare P) e usa `partitions.csv`.
 
-1. copiare `vimar-zombified.yaml` e `partitions.csv` nella cartella di configurazione di ESPHome
-   (per esempio l'app ESPHome di Home Assistant);
+### Da Home Assistant, senza copiare la configurazione (consigliato)
+
+Nell'app ESPHome di HA si mette solo lo stub `ha-stub/vimar-zombified.yaml`: scarica la configurazione
+completa da questo repo come package remoto. Nella stessa cartella servono `secrets.yaml` (vedi
+`secrets.example.yaml`) e `partitions.csv`, una volta sola.
+
+La versione si sceglie con `firmware_ref` nello stub: un ramo (`master`, o un ramo di prova), un tag o
+l'hash di un commit. Vale per tutto: configurazione, componenti esterni e diagnostica. Con un ramo, ogni
+"Install" compila l'ultimo commit (`refresh: 0s`); con un tag, sempre la stessa versione. Per tornare a
+una versione precedente basta indicarne il tag o il commit. In HA la versione compilata compare come
+versione del firmware (`project.version`).
+
+Nel file del repo `firmware_ref` vale il ramo in cui si trova: serve solo compilandolo da solo.
+
+### Copiando la configurazione
+
+1. copiare `vimar-zombified.yaml` e `partitions.csv` nella cartella di configurazione di ESPHome;
 2. creare `secrets.yaml` a partire da `secrets.example.yaml`;
 3. adattare `manual_ip` e i pin nelle `substitutions` al proprio cablaggio.
 

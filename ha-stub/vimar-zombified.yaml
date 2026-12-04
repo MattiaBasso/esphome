@@ -1,0 +1,18 @@
+# Stub per l'app ESPHome di Home Assistant: la configurazione completa sta su GitHub
+# (https://github.com/MattiaBasso/esphome, file vimar-zombified.yaml). Qui solo quale versione compilare.
+#
+# Accanto a questo file, nella cartella di ESPHome in HA, servono:
+#   - secrets.yaml con vimar_zombified__encryption_key, wifi_ssid, wifi_password, vimar_zombified__ap_password
+#   - partitions.csv (tabella partizioni, uguale a quella del repo)
+#
+# Per aggiornare: commit e push sul repo, poi in HA "Install". Per tornare indietro: un tag o un commit qui sotto.
+
+substitutions:
+  firmware_ref: doppio-microfono   # ramo (es. master), tag (es. v2026.12.01) o hash di un commit
+
+packages:
+  vimar:
+    url: https://github.com/MattiaBasso/esphome
+    ref: ${firmware_ref}
+    files: [vimar-zombified.yaml]
+    refresh: 0s                    # riscarica a ogni compilazione (senza, una copia in cache per 1 giorno)

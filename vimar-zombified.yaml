@@ -4,6 +4,9 @@
 
 substitutions:
   name: vimar-zombified
+  # Versione del firmware: ramo o tag del repo da cui prendere componenti e diagnostica. Lo stub in HA
+  # (ha-stub/vimar-zombified.yaml) la sovrascrive con la sua, così basta cambiarla in un posto solo.
+  firmware_ref: doppio-microfono
   friendly_name: Vimar Zombified
   # ESP32-S3 -> HAT audio/UI del Vimar
   pin_relay: GPIO1
@@ -33,7 +36,7 @@ substitutions:
 packages:
   diagnostica:
     url: https://github.com/MattiaBasso/esphome
-    ref: doppio-microfono
+    ref: ${firmware_ref}
     files: [diagnostica.yaml]
     refresh: 0s
 
@@ -43,7 +46,7 @@ esphome:
   min_version: 2026.10.0
   project:
     name: mattiabasso.vimar-zombified
-    version: "1.0.0"
+    version: ${firmware_ref}     # visibile in HA nelle informazioni del dispositivo
   on_boot:
     # MCLK 12,288 MHz (768 x 16 kHz): il MAX9860 vuole MCLK >= 10 MHz, ma lo schema di i2s_audio accetta al
     # massimo 512. Il C++ passa l'enum a IDF così com'è: lo si imposta qui, prima che il bus i2s_audio crei i
@@ -173,14 +176,13 @@ globals:
     type: uint32_t
     initial_value: '0'  
 
-# Componenti dal repo GitHub. PROVE IN CORSO: puntano al branch doppio-microfono, riletto a ogni compilazione
-# (refresh: 0s). A prove finite: merge, nuovo tag, e qui di nuovo source: github://MattiaBasso/esphome@<tag>
-# senza refresh. Per provare modifiche in locale: source: { type: local, path: components }.
+# Componenti dal repo GitHub, dalla stessa versione della configurazione (firmware_ref), riletti a ogni
+# compilazione (refresh: 0s). Per provare modifiche in locale: source: { type: local, path: components }.
 external_components:
   - source:
       type: git
       url: https://github.com/MattiaBasso/esphome
-      ref: doppio-microfono
+      ref: ${firmware_ref}
     refresh: 0s
     components: [is31fl3218, max9860, mic_mixer, vimar_leds]   # vedi i README nel repo
     # voice_assistant e i2s_audio sono quelli ufficiali (da 2026.11.0). Le copie locali sono nel tag
