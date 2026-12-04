@@ -107,7 +107,7 @@ flowchart LR
 
 ### Microfono → MAX9860 [C]
 
-- I microfoni sono **due** [C]. Il MAX9860 ha due ingressi differenziali con due ADC: sinistro su **MICLP/MICLN** (pin 23/22), destro su **MICRP/MICRN** (pin 21/20) [D].
+- I microfoni sono **due** [C]. Verificato il 2026-12-04 grattando il microfono sinistro: il canale 0 (MICL) sale di 8-25 dB più del canale 1, quindi canale 0 = microfono **sinistro**, canale 1 = **destro** [M]. Il MAX9860 ha due ingressi differenziali con due ADC: sinistro su **MICLP/MICLN** (pin 23/22), destro su **MICRP/MICRN** (pin 21/20) [D].
 - Fino alla versione precedente il firmware usava **solo il sinistro**: con `ST = 0` il codec non trasmette il canale destro nemmeno se l'ADC destro è acceso [D]. Ora li usa entrambi (vedi sotto).
 - **MICBIAS** (pin 1) dà 1.55 V ed è **unico** per entrambi i microfoni. Ogni microfono ha una propria resistenza esterna fra 470 Ω e 2.2 kΩ; il condensatore da 1 µF va verso **MICGND** (pin 24) [D].
 - Uso tipico secondo il datasheet: microfono sinistro per la voce, destro per il rumore di fondo [D].
@@ -306,7 +306,8 @@ Le procedure sono in `PIANO_MISURE.md`.
 - [ ] **Isolamento** della bassa tensione del blocco dalla rete, prima di collegare analizzatore o USB (sezione 1).
 - [ ] **Pin relè**: tensione a riposo e corrente con il relè acceso (sezioni 2 e 3).
 - [ ] **Pin P**: forma d'onda e comportamento con l'analizzatore (sezioni 2 e 4).
-- [ ] **Microfoni**: quale è il sinistro, rumore di fondo, bilanciamento (sezione 5, `diagnostica.yaml`).
+- [x] **Microfoni**: canale 0 = sinistro, canale 1 = destro; rumore di fondo uguale (≈ −45 dB); sinistro +1.2 dB, nessun bilanciamento (PIANO_MISURE, sezione 5).
+- [ ] **Modalità migliore** per la wake word (Media / Sinistro / Destro) e **P6/P7** del TCA9554A.
 - [x] **Cassa**: 4 Ω nominali (misurati 4.5 Ω con i puntali).
 - [ ] **TCA9554A P6 e P7**: liberi o usati (sezione 6, `diagnostica.yaml`).
 - [ ] **Resistenze già sul HAT** (pull-up I²C, IRQ, INT, SD-PAM): servono solo per decidere quali piazzole del PCB popolare (sezione 7.1). Il HAT funziona con i jumper, quindi non è un problema di funzionamento.

@@ -70,7 +70,7 @@ A blocco spento D1, D2 e D3 risultano OL verso GND, 3.3 V e 5 V, come P. A blocc
 
 | # | Misura | Valore | Atteso / note | Sez. |
 |---|---|---|---|---|
-| 32 | Grattando vicino a un microfono, quale canale sale? (indica quale microfono fisico) | sale il **sinistro** (canale 0): +8…+25 dB sul destro per 9 s (15:33:57-34:06). Posizione fisica: da indicare | | 5 |
+| 32 | Grattando vicino a un microfono, quale canale sale? (indica quale microfono fisico) | sale il **sinistro** (canale 0): +8…+25 dB sul destro per 9 s (15:33:57-34:06). Era il microfono **sinistro**: canale 0 = microfono sinistro (MICL), canale 1 = destro (MICR) | | 5 |
 | 33 | Rumore di fondo in silenzio, RMS sinistro (dB) | | | 5 |
 | 34 | Rumore di fondo in silenzio, RMS destro (dB) | | differenza > 3 dB = un microfono è più rumoroso | 5 |
 | 35 | Voce costante da 1 m, RMS sinistro (dB) | | | 5 |
