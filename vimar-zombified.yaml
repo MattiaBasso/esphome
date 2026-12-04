@@ -78,6 +78,13 @@ psram:
   # PSRAM garantita: il media player può dare più buffer al driver Wi-Fi (come nel Voice PE)
   ignore_not_found: false
 
+# Stato salvato in flash (light "Luce", LED Ring, volume, regolazioni): scritto 1 s dopo ogni modifica invece che
+# ogni 60 s (default). Con la luce accesa e poi la rete staccata entro un minuto lo stato si perdeva: lo stacco
+# della rete non passa da un riavvio ordinato, che salverebbe subito. Le scritture restano poche perché le light
+# che cambiano di continuo (voice_assistant_leds) non salvano lo stato.
+preferences:
+  flash_write_interval: 1s
+
 logger:
   hardware_uart: USB_SERIAL_JTAG
   logs:
@@ -602,6 +609,7 @@ light:
   - platform: partition
     id: voice_assistant_leds
     internal: true
+    restore_mode: ALWAYS_OFF    # la comanda control_leds a ogni cambio di fase: niente stato da salvare in flash
     default_transition_length: 0ms
     gamma_correct: 1.0
     segments:
