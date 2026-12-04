@@ -76,8 +76,8 @@ A blocco spento D1, D2 e D3 risultano OL verso GND, 3.3 V e 5 V, come P. A blocc
 | 35 | Voce costante da 1 m, RMS sinistro (dB) | | | 5 |
 | 36 | Voce costante da 1 m, RMS destro (dB) | | differenza ≥ 2 dB = da bilanciare | 5 |
 | 37 | Modalità migliore per la wake word (Media / Sinistro / Destro) | | | 5 |
-| 38 | Diag TCA9554A P6: sempre ON, sempre OFF o cambia (quando?) | | | 6 |
-| 39 | Diag TCA9554A P7: sempre ON, sempre OFF o cambia (quando?) | | | 6 |
+| 38 | Diag TCA9554A P6: sempre ON, sempre OFF o cambia (quando?) | sempre basso: collegato a GND sul HAT | | 6 |
+| 39 | Diag TCA9554A P7: sempre ON, sempre OFF o cambia (quando?) | sempre basso: collegato a GND sul HAT | | 6 |
 
 Primo log con il firmware a due microfoni (`vimar-logs.txt`, 2026-12-04 15:19-15:26, condizioni non controllate): codec con entrambi gli ingressi, mixer in media, PLL agganciato, nessun errore. Su 918 finestre da 500 ms: RMS sinistro mediana −31.1 dB (minimo −45.0), destro −32.2 dB (minimo −45.1). Il sinistro è più alto di +1.2 dB in mediana (+0.2 / +1.5 dB al 10° / 90° percentile): sotto la soglia di 2 dB, per ora nessun bilanciamento. Cinque clip del codec (15:25:11, 15:26:21, 15:26:29), con picchi a 0 dBFS su entrambi i canali insieme: suoni forti, non attribuibili a un microfono solo.
 
