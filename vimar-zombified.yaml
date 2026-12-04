@@ -4,8 +4,7 @@
 
 substitutions:
   name: vimar-zombified
-  # Versione del firmware: ramo o tag del repo da cui prendere componenti e diagnostica. Lo stub in HA
-  # (ha-stub/vimar-zombified.yaml) la sovrascrive con la sua, così basta cambiarla in un posto solo.
+  # Versione del firmware: ramo, tag o commit del repo da cui prendere componenti e diagnostica
   firmware_ref: doppio-microfono
   friendly_name: Vimar Zombified
   # ESP32-S3 -> HAT audio/UI del Vimar
