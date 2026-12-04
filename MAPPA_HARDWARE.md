@@ -107,7 +107,7 @@ flowchart LR
 
 ### Microfono → MAX9860 [C]
 
-- I microfoni sono **due** [C]. Verificato il 2026-12-04 grattando il microfono sinistro: il canale 0 (MICL) sale di 8-25 dB più del canale 1, quindi canale 0 = microfono **sinistro**, canale 1 = **destro** [M]. Il MAX9860 ha due ingressi differenziali con due ADC: sinistro su **MICLP/MICLN** (pin 23/22), destro su **MICRP/MICRN** (pin 21/20) [D].
+- I microfoni sono **due** [C]. Verificato il 2026-12-04 grattando il microfono sinistro: il canale 0 (MICL) sale di 8-25 dB più del canale 1, quindi canale 0 = microfono **sinistro**, canale 1 = **destro** [C]. Il MAX9860 ha due ingressi differenziali con due ADC: sinistro su **MICLP/MICLN** (pin 23/22), destro su **MICRP/MICRN** (pin 21/20) [D].
 - Fino alla versione precedente il firmware usava **solo il sinistro**: con `ST = 0` il codec non trasmette il canale destro nemmeno se l'ADC destro è acceso [D]. Ora li usa entrambi (vedi sotto).
 - **MICBIAS** (pin 1) dà 1.55 V ed è **unico** per entrambi i microfoni. Ogni microfono ha una propria resistenza esterna fra 470 Ω e 2.2 kΩ; il condensatore da 1 µF va verso **MICGND** (pin 24) [D].
 - Uso tipico secondo il datasheet: microfono sinistro per la voce, destro per il rumore di fondo [D].
