@@ -67,6 +67,10 @@ esp32:
   partitions: partitions.csv
   framework:
     type: esp-idf
+    advanced:
+      # La flash integrata usa il driver generico di IDF (lo dice il log all'avvio): i driver dei produttori
+      # resterebbero inutilizzati in IRAM
+      flash_chip: generic
 
 psram:
   mode: quad                    # 2 MB di PSRAM quad integrata
