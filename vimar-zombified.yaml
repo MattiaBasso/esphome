@@ -4,7 +4,7 @@
 
 substitutions:
   name: vimar-zombified
-  # Versione del firmware: ramo, tag o commit del repo da cui prendere componenti e diagnostica
+  # Versione del firmware: ramo, tag o commit del repo da cui prendere i componenti esterni
   firmware_ref: doppio-microfono
   friendly_name: Vimar Zombified
   # ESP32-S3 -> HAT audio/UI del Vimar
@@ -30,14 +30,6 @@ substitutions:
   voice_assist_replying_phase_id: '5'
   voice_assist_not_ready_phase_id: '10'
   voice_assist_error_phase_id: '11'
-
-# Diagnostica temporanea per le misure al banco (PIANO_MISURE.md), dallo stesso branch: togliere a prove finite
-packages:
-  diagnostica:
-    url: https://github.com/MattiaBasso/esphome
-    ref: ${firmware_ref}
-    files: [diagnostica.yaml]
-    refresh: 0s
 
 esphome:
   name: ${name}
@@ -175,8 +167,8 @@ globals:
     type: uint32_t
     initial_value: '0'  
 
-# Componenti dal repo GitHub, dalla stessa versione della configurazione (firmware_ref), riletti a ogni
-# compilazione (refresh: 0s). Per provare modifiche in locale: source: { type: local, path: components }.
+# Componenti dal repo GitHub, alla versione firmware_ref, riletti a ogni compilazione (refresh: 0s).
+# Solo quelli che ESPHome non ha: codec MAX9860, driver LED IS31FL3218, media dei due microfoni, gamma dei LED. Per provare modifiche in locale: source: { type: local, path: components }.
 external_components:
   - source:
       type: git
@@ -224,7 +216,7 @@ audio_dac:
     microphone_inputs: both
     mic_preamp_gain: 20dB       # preamplificatore e PGA sono in comune ai due microfoni
     agc_target: -12dB           # AGC del codec sulla PGA, misurato sulla somma dei due ADC
-    # Bilanciamento dei due microfoni (livello digitale di ogni ADC, +3..-12 dB): vedi mic_*_level_number
+    # Bilanciamento dei due microfoni (livello digitale di ogni ADC, +3..-12 dB)
     mic_left_level: 0dB
     mic_right_level: 0dB
     # Interrupt di clipping (ADC/DAC) e di sblocco del PLL: il driver li scrive nel log
@@ -245,7 +237,8 @@ microphone:
     channel: stereo             # lo speaker resta mono: il full-duplex non chiede lo stesso canale
     mclk_multiple: 512          # uguale allo speaker (lo vuole il full-duplex); il 768 vero lo mette l'on_boot
 
-  # Microfono mono usato da wake word e assistente: media dei due microfoni (o uno solo, vedi mic_mix_select).
+  # Microfono mono usato da wake word e assistente: media dei due microfoni. Misurati il 2026-12-04: livelli
+  # uguali entro 1.2 dB e stesso rumore di fondo, quindi nessun bilanciamento (mic_*_level a 0 dB).
   # Il mute si applica qui.
   - platform: mic_mixer
     id: mic
@@ -875,48 +868,7 @@ select:
             gpio_set_drive_capability(pin, cap);
           ESP_LOGD("i2s_drive", "Pilotaggio clock I2S: %s", x.c_str());
 
-  # Come si combinano i due microfoni per wake word e assistente. "Media" migliora il rapporto segnale/rumore
-  # (fino a 3 dB sul rumore diffuso) per chi parla davanti al Vimar; "Sinistro"/"Destro" servono per confrontare i
-  # due microfoni. L'ordine delle opzioni segue mic_mixer::MixMode.
-  - platform: template
-    id: mic_mix_select
-    internal: true
-    options: ["Media", "Sinistro", "Destro"]
-    initial_option: "Media"
-    optimistic: true
-    restore_value: true
-    on_value:
-      - lambda: id(mic)->set_mode(static_cast<mic_mixer::MixMode>(i));
-
 number:
-  # Bilanciamento dei due microfoni: livello digitale di ogni ADC del codec (+3..-12 dB), applicato prima dell'AGC.
-  # Preamplificatore e PGA sono in comune: se un microfono è più sensibile, qui si abbassa quello.
-  - platform: template
-    id: mic_left_level_number
-    internal: true
-    unit_of_measurement: dB
-    min_value: -12
-    max_value: 3
-    step: 1
-    initial_value: 0
-    optimistic: true
-    restore_value: true
-    on_value:
-      - lambda: id(codec)->set_mic_left_level(static_cast<int8_t>(x));
-  - platform: template
-    id: mic_right_level_number
-    internal: true
-    unit_of_measurement: dB
-    min_value: -12
-    max_value: 3
-    step: 1
-    initial_value: 0
-    optimistic: true
-    restore_value: true
-    on_value:
-      - lambda: id(codec)->set_mic_right_level(static_cast<int8_t>(x));
-
-
   - platform: template
     id: mic_agc_target
     internal: true

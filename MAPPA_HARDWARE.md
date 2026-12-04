@@ -133,7 +133,7 @@ Il codec **non somma** i due microfoni in un unico canale di registrazione: `ST 
 **Nell'ESP**:
 
 - `i2s_mics` legge lo stereo.
-- `mic_mixer` (componente nuovo) ne fa un canale mono: media, solo sinistro o solo destro, modificabile a runtime con `mic_mix_select`.
+- `mic_mixer` (componente nuovo) ne fa un canale mono. Il firmware usa la media (`mode: average`); il componente accetta anche solo sinistro o solo destro (`set_mode()` da lambda).
 - Wake word, assistente e mute usano `mic`.
 
 **Una sola cassa.** Lo speaker I²S resta `mono`. ESPHome lo configura come mono con entrambi gli slot, e sull'ESP32-S3 l'ESP-IDF trasmette lo stesso campione in tutti e due (`tx_chan_equal`; verificato nel sorgente di ESP-IDF 5.5.6, `i2s_hal_std_set_tx_slot`). Quindi (L + R) / 2 = L e il volume non cambia. Il full-duplex di ESPHome non chiede lo stesso `channel` a microfono e speaker: questo è verificato con la validazione di ESPHome 2026.11.0.
@@ -168,7 +168,7 @@ Il codec **non somma** i due microfoni in un unico canale di registrazione: `ST 
 - Contenitore a 16 pin: A0-A2 sui pin 1-3, P0-P3 sui pin 4-7, GND sul pin 8, P4-P7 sui pin 9-12, INT sul pin 13, SCL sul 14, SDA sul 15, VCC sul 16. VCC va da 1.65 a 5.5 V.
 - Ogni porta P ha un **pull-up interno da 100 kΩ**. I tasti chiudono quindi verso GND, ed è per questo che nello YAML sono `inverted: true`.
 - **INT** è open-drain e richiede una resistenza di pull-up. Si attiva su ogni fronte di un ingresso e si azzera **leggendo l'Input Port**, oppure quando il pin torna allo stato precedente.
-- P6 e P7 sono liberi. Si possono usare anche come **uscite push-pull** (con stato mantenuto), per esempio per comandare qualcosa sul HAT senza consumare GPIO dell'ESP.
+- P6 e P7 sono **collegati a GND sul HAT** [C]: letti sempre bassi (2026-12-04). Non vanno mai configurati come uscite: un'uscita alta finirebbe in corto verso massa.
 
 ## 3. Alimentazione [C]
 
@@ -307,8 +307,8 @@ Le procedure sono in `PIANO_MISURE.md`.
 - [ ] **Pin relè**: tensione a riposo e corrente con il relè acceso (sezioni 2 e 3).
 - [ ] **Pin P**: forma d'onda e comportamento con l'analizzatore (sezioni 2 e 4).
 - [x] **Microfoni**: canale 0 = sinistro, canale 1 = destro; rumore di fondo uguale (≈ −45 dB); sinistro +1.2 dB, nessun bilanciamento (PIANO_MISURE, sezione 5).
-- [ ] **Modalità migliore** per la wake word (Media / Sinistro / Destro) e **P6/P7** del TCA9554A.
+- [x] **Modalità** per la wake word: media dei due microfoni.
 - [x] **Cassa**: 4 Ω nominali (misurati 4.5 Ω con i puntali).
-- [ ] **TCA9554A P6 e P7**: liberi o usati (sezione 6, `diagnostica.yaml`).
+- [x] **TCA9554A P6 e P7**: a GND sul HAT, non usati.
 - [ ] **Resistenze già sul HAT** (pull-up I²C, IRQ, INT, SD-PAM): servono solo per decidere quali piazzole del PCB popolare (sezione 7.1). Il HAT funziona con i jumper, quindi non è un problema di funzionamento.
 - [ ] *Facoltativo*, se un giorno servisse: alimentazioni interne del HAT (PAM8304, IS31FL3218, 1.8 V del MAX9860) e microfoni differenziali o single-ended.

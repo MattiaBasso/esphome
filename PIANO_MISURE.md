@@ -66,7 +66,7 @@ A blocco spento D1, D2 e D3 risultano OL verso GND, 3.3 V e 5 V, come P. A blocc
 | 30 | D: disturbi su P quando il relè commuta? | nessuno: 0 fronti su P entro ±20 ms dalle commutazioni del comando relè | | 4 |
 | 31 | E: la linea si muove all'accensione del blocco? | no: P, RELÈ, D1, D3 e D5 fermi a ogni attacco e stacco della spina. Senza rete D2 si ferma alto e riparte alla prima semionda (pochi impulsi spuri < 1 ms all'innesto della spina). Senza carico, 3.3 V e 5 V restano sopra 1.4 V per tutti i 4.7 s senza rete | | 4 |
 
-**Con `diagnostica.yaml`** (HA, entità "Diag …")
+**Con `diagnostica.yaml`** (HA, entità "Diag …"; il file è stato tolto a misure finite, resta nella storia del repo, commit 98e657a)
 
 | # | Misura | Valore | Atteso / note | Sez. |
 |---|---|---|---|---|
