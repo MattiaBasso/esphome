@@ -4,3 +4,6 @@ __pycache__/
 .zed/
 # Datasheet dei produttori: non ridistribuibili
 datasheest/
+# Log scaricati dal dispositivo
+*-logs.txt
+*.log
