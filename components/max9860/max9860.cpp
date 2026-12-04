@@ -141,7 +141,10 @@ void MAX9860::handle_status_(uint8_t status, uint32_t now) {
       this->pll_unlocked_ = true;
       this->unlock_start_ms_ = now;
       if (this->pll_locked_once_) {
-        ESP_LOGW(TAG, "PLL unlocked: audio data not reliable");
+        // Info, not a warning: the PLL follows LRCLK, so it also unlocks every time the I2S host stops its clocks
+        // (e.g. full-duplex with microphone and speaker both stopped). A real fault shows as an unlock that does not
+        // recover while audio is running; the on_pll_unlock trigger reports every unlock either way.
+        ESP_LOGI(TAG, "PLL unlocked (I2S clocks stopped or unstable): audio data not reliable until it locks again");
         this->pll_unlock_callback_.call();
       } else {
         ESP_LOGD(TAG, "PLL not locked yet (waiting for the I2S clocks)");

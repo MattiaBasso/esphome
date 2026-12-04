@@ -202,7 +202,7 @@ i2c:
 
 # ESP master I2S, MAX9860 slave. Microfono e speaker condividono la porta in full-duplex (ufficiale, da 2026.11.0):
 # RX e TX nascono insieme nel setup del bus e non vengono mai cancellati; l'RX guida i clock. Quando microfono e
-# speaker sono fermi tutti e due, i clock si fermano: il codec si sgancia ("PLL unlocked" nel log) e si
+# speaker sono fermi tutti e due, i clock si fermano: il codec si sgancia ("PLL unlocked" nel log, livello info) e si
 # riaggancia quando ripartono (provato 31 volte su 31, 2026-11-20).
 i2s_audio:
   - id: i2s_bus
