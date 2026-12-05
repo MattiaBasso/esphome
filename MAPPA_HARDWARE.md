@@ -40,17 +40,17 @@ flowchart LR
     PBLK["Pin P del blocco alimentatore Vimar<br/>isolato dalla 230 V"]
   end
 
-  I2C <-->|"SDA GPIO4 / SCL GPIO5"| CODEC
+  I2C <-->|"SDA GPIO6 / SCL GPIO7"| CODEC
   I2C <-->|"stesso bus"| LEDDRV
   I2C <-->|"stesso bus"| IOX
   I2S -->|"MCLK GPIO8 · BCLK GPIO9 · LRCLK GPIO11"| CODEC
-  I2S -->|"DOUT GPIO12 → SDIN"| CODEC
-  CODEC -->|"SDOUT → DIN GPIO10"| I2S
-  CODEC -.->|"IRQ → GPIO13"| GPIO
-  IOX -.->|"INT → GPIO2"| GPIO
-  GPIO -->|"GPIO3 → /SD"| AMP
+  I2S -->|"DOUT GPIO10 → SDIN"| CODEC
+  CODEC -->|"SDOUT → DIN GPIO12"| I2S
+  CODEC -.->|"IRQ → GPIO5"| GPIO
+  IOX -.->|"INT → GPIO13"| GPIO
+  GPIO -->|"GPIO4 → /SD"| AMP
   GPIO -->|"GPIO1"| RELDRV
-  PBLK -->|"GPIO7"| GPIO
+  PBLK -->|"GPIO2"| GPIO
 
   classDef ic fill:#1f6feb,stroke:#0b3d91,color:#fff
   classDef mcu fill:#2da44e,stroke:#116329,color:#fff
@@ -101,7 +101,7 @@ flowchart LR
 - I condensatori sono **obbligatori**: le uscite del MAX9860 stanno a un livello continuo vicino a metà di AVDD (1.8 V), mentre il PAM8304 polarizza i suoi ingressi a metà della sua VDD.
 - Con Ri ≈ 150 kΩ e Ci = 0.1 µF il taglio passa-alto è ≈ 10 Hz, ben sotto la banda vocale [D].
 - Il guadagno del PAM8304 è fisso: 300 kΩ/Rin, 18 dB (×8) nelle condizioni di prova [D]. **1 Vrms × 8 = 8 Vrms**, molto oltre quanto un'uscita BTL a 5 V può dare (≈ 3.5 Vrms): a volume pieno il codec manda l'amplificatore in saturazione. Con `volume_max: 0.8` (−10 dB sul codec) si arriva a ≈ 2.5 Vrms, cioè ≈ 0.8 W su 8 Ω. Questo spiega perché a 1.0 era "troppo forte" [Y].
-- **/SD** (pin 6) è attivo basso, con VIH min 1.4 V e VIL max 0.4 V [D]: si pilota direttamente dai 3.3 V di GPIO3. Il datasheet non indica una resistenza interna di pull-up o pull-down. Durante il boot dell'ESP lo stato dell'amplificatore dipende quindi dalla resistenza (se c'è) sul HAT.
+- **/SD** (pin 6) è attivo basso, con VIH min 1.4 V e VIL max 0.4 V [D]: si pilota direttamente dai 3.3 V di GPIO4. Il datasheet non indica una resistenza interna di pull-up o pull-down. Durante il boot dell'ESP lo stato dell'amplificatore dipende quindi dalla resistenza (se c'è) sul HAT.
 - **Anti-pop** [D]: all'accensione il PAM8304 resta muto finché la tensione di riferimento non arriva a VDD/2. Per uno spegnimento senza "toc" va messo in shutdown prima di togliere il segnale o l'alimentazione. È proprio la sequenza di `audio_out_open` / `audio_out_close`: DAC in mute, poi /SD; i 150 ms coprono la rampa di accensione.
 - Alimentazione: 2.8-6 V; UVLO a 2.5 V [D]. Probabilmente è collegato alla **5 V**, la stessa del relè [I]. Disaccoppiamento consigliato: 1 µF ceramico vicino a VDD più 10 µF [D].
 
@@ -201,24 +201,26 @@ Misure con l'analizzatore logico, solo blocco e analizzatore (2026-12-04, `cattu
 - Le commutazioni del relè **non disturbano P**.
 - **Il blocco non commuta il relè da solo quando si preme P** (provato senza ESP; il relè scatta solo con il comando su RELÈ). P è solo un segnale: la logica "ogni pressione di P inverte il relè" sta nell'ESP, come nello YAML.
 - All'attacco e allo stacco della rete P e RELÈ non si muovono. Senza rete D2 resta alto: l'ESP potrebbe riconoscere la mancanza di rete dall'assenza di fronti per più di 20 ms.
-- **Soluzione adottata per il PCB**: rilevatore di impulsi mancanti (1 kΩ + BAT54 + 100 kΩ + 470 nF, Schmitt trigger facoltativo). GPIO7 vede un livello pulito, basso per tutta la pressione. Poi nello YAML si torna agli interrupt, senza i filtri da 50 e 60 ms.
+- **Soluzione adottata per il PCB**: rilevatore di impulsi mancanti (1 kΩ + BAT54 + 100 kΩ + 470 nF, Schmitt trigger facoltativo). GPIO2 vede un livello pulito, basso per tutta la pressione. Poi nello YAML bastano gli interrupt e un filtro corto, al posto di quelli da 50 e 200 ms che oggi coprono gli impulsi.
 
 ## 6. Pin dell'ESP32-S3
 
 | GPIO | Segnale | Verso | Collegato a | Note |
 |---|---|---|---|---|
 | 1 | Relè | out | stadio relè a 5 V (attivo alto) | |
-| 2 | INT TCA9554A | in, pull-up | TCA9554A pin 13 | open-drain |
-| 3 | /SD PAM8304 | out | PAM8304 pin 6 | **pin di strapping** dell'ESP32-S3 (scelta della sorgente JTAG): innocuo con gli eFuse di default |
-| 4 | SDA | bidir. | MAX9860, IS31FL3218 (pin 5), TCA9554A (pin 15) | pull-up a 3.3 V |
-| 5 | SCL | out | MAX9860, IS31FL3218 (pin 6), TCA9554A (pin 14) | pull-up a 3.3 V |
-| 7 | Ingresso P | in, pull-up | interfaccia isolata dal blocco | vedi sezione 5 |
+| 2 | Ingresso P | in, pull-up | interfaccia isolata dal blocco | vedi sezione 5 |
+| 4 | /SD PAM8304 | out | PAM8304 pin 6 | |
+| 5 | IRQ MAX9860 | in, pull-up | MAX9860 IRQ | open-drain |
+| 6 | SDA | bidir. | MAX9860, IS31FL3218 (pin 5), TCA9554A (pin 15) | pull-up a 3.3 V |
+| 7 | SCL | out | MAX9860, IS31FL3218 (pin 6), TCA9554A (pin 14) | pull-up a 3.3 V |
 | 8 | MCLK 12.288 MHz | out | MAX9860 | pilotaggio 5 mA |
 | 9 | BCLK | out | MAX9860 | pilotaggio 5 mA |
-| 10 | DIN | in | MAX9860 SDOUT | |
+| 10 | DOUT | out | MAX9860 SDIN | pilotaggio 5 mA |
 | 11 | LRCLK | out | MAX9860 | filo riparato; pilotaggio 5 mA |
-| 12 | DOUT | out | MAX9860 SDIN | pilotaggio 5 mA |
-| 13 | IRQ MAX9860 | in, pull-up | MAX9860 IRQ | open-drain |
+| 12 | DIN | in | MAX9860 SDOUT | |
+| 13 | INT TCA9554A | in, pull-up | TCA9554A pin 13 | open-drain |
+
+GPIO3 (pin di strapping) resta libero. Pinout attuale dal 2026-12-05; prima: SDA 4, SCL 5, DIN 10, DOUT 12, IRQ 13, INT 2, /SD 3, P 7.
 
 ## 7. Collegamento del connettore del HAT all'ESP32-S3
 
@@ -244,18 +246,18 @@ Una misura "aperta" (MΩ) significa che sul HAT non c'è nessuna resistenza. Le 
 
 | Pin del HAT | GPIO | Componenti da aggiungere | Motivo e fonte |
 |---|---|---|---|
-| **SDA-MAX + SDA-PCA** | 4 | unirli; **un** pull-up 2.2-4.7 kΩ verso 3.3 V se il HAT non li ha | Lo schema IS31FL3218 usa 4.7 kΩ. Calcolo per 400 kHz più sotto. |
-| **SCL-MAX + SCL-PCA** | 5 | come sopra | |
+| **SDA-MAX + SDA-PCA** | 6 | unirli; **un** pull-up 2.2-4.7 kΩ verso 3.3 V se il HAT non li ha | Lo schema IS31FL3218 usa 4.7 kΩ. Calcolo per 400 kHz più sotto. |
+| **SCL-MAX + SCL-PCA** | 7 | come sopra | |
 | **3.3V** | 3V3 | 100 nF ceramico + 47-100 µF vicino al connettore | Picchi di corrente del PAM8304 e dei LED. Il PAM8304 vuole 1 µF + ≥ 10 µF vicino a VDD [D], probabilmente già sul HAT. Il condensatore grande copre la caduta lungo i fili. |
 | **GND ×6** | GND | tutti e sei collegati | Un filo di massa accanto a ogni clock (vedi 7.4). |
 | **MCLK** | 8 | resistenza in serie da 22-33 Ω, lato ESP | Clock a 12.288 MHz: è la linea che disturba di più il Wi-Fi. |
 | **BCLK** | 9 | 22-33 Ω in serie, lato ESP | |
 | **LRCLK** | 11 | 22-33 Ω in serie, lato ESP | |
-| **SDIN** (ESP → codec) | 12 | 22-33 Ω in serie, lato ESP | |
-| **SDOUT** (codec → ESP) | 10 | diretto (al massimo 33 Ω) | La sorgente è sul HAT: una resistenza lato ESP serve poco. |
-| **IRQ** | 13 | 10 kΩ verso 3.3 V se manca | Open-drain; il datasheet MAX9860 chiede 10 kΩ verso DVDDIO [D]. |
-| **INTERRUPT-PCA** | 2 | 10 kΩ verso 3.3 V se manca | Open-drain; lo schema TCA9554A usa 10 kΩ [D]. |
-| **SD-PAM** | 3 | **100 kΩ verso GND** | /SD attivo basso, senza pull interno [D]: con la resistenza l'amplificatore resta spento durante boot, reset e OTA (niente rumore o "toc"). GPIO3 è un pin di strapping ma con gli eFuse di default viene ignorato: la resistenza verso GND è innocua. |
+| **SDIN** (ESP → codec) | 10 | 22-33 Ω in serie, lato ESP | |
+| **SDOUT** (codec → ESP) | 12 | diretto (al massimo 33 Ω) | La sorgente è sul HAT: una resistenza lato ESP serve poco. |
+| **IRQ** | 5 | 10 kΩ verso 3.3 V se manca | Open-drain; il datasheet MAX9860 chiede 10 kΩ verso DVDDIO [D]. |
+| **INTERRUPT-PCA** | 13 | 10 kΩ verso 3.3 V se manca | Open-drain; lo schema TCA9554A usa 10 kΩ [D]. |
+| **SD-PAM** | 4 | **100 kΩ verso GND** | /SD attivo basso, senza pull interno [D]: con la resistenza l'amplificatore resta spento durante boot, reset e OTA (niente rumore o "toc"). |
 | **LED_ENABLE** (SDB dell'IS31FL3218) | — | **a 3.3 V tramite 10 kΩ** (scelta adottata) | SDB alto = chip attivo (VIH 1.4 V) [D]. All'accensione il chip è comunque in spegnimento software (SSD = 0) con PWM e LED control a zero [D], quindi i LED restano spenti finché il driver non scrive la configurazione: lo spegnimento hardware non serve. La resistenza da 10 kΩ invece del filo diretto prevale su un eventuale pull-down da 100 kΩ sul HAT (≈ 3.0 V) e limita la corrente se l'IS31FL3218 fosse alimentato da un'altra linea non ancora accesa (SDB max = VCC + 0.3 V). Nello YAML non serve `enable_pin`. |
 
 ### 7.3 Pull-up I²C: valore
@@ -280,18 +282,18 @@ Una misura "aperta" (MΩ) significa che sul HAT non c'è nessuna resistenza. Le 
 
 ```
  HAT                                   ESP32-S3
- SDA-MAX ──┬────────────────────────── GPIO4
+ SDA-MAX ──┬────────────────────────── GPIO6
  SDA-PCA ──┘   [2.2-4.7k → 3V3 se mancano]
- SCL-MAX ──┬────────────────────────── GPIO5
+ SCL-MAX ──┬────────────────────────── GPIO7
  SCL-PCA ──┘   [2.2-4.7k → 3V3 se mancano]
  MCLK    ──────────────[33Ω]────────── GPIO8
  BCLK    ──────────────[33Ω]────────── GPIO9
  LRCLK   ──────────────[33Ω]────────── GPIO11
- SDIN    ──────────────[33Ω]────────── GPIO12
- SDOUT   ───────────────────────────── GPIO10
- IRQ     ───────────────────────────── GPIO13   [10k → 3V3 se manca]
- INT-PCA ───────────────────────────── GPIO2    [10k → 3V3 se manca]
- SD-PAM  ──┬────────────────────────── GPIO3
+ SDIN    ──────────────[33Ω]────────── GPIO10
+ SDOUT   ───────────────────────────── GPIO12
+ IRQ     ───────────────────────────── GPIO5    [10k → 3V3 se manca]
+ INT-PCA ───────────────────────────── GPIO13   [10k → 3V3 se manca]
+ SD-PAM  ──┬────────────────────────── GPIO4
            └─[100k]─ GND
  LED_EN  ──[10k]─ 3V3   (nessun GPIO)
  3.3V    ──┬──────┬─────────────────── 3V3

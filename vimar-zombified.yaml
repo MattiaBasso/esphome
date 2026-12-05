@@ -1,6 +1,6 @@
 # Vimar 03975 / 30815 (ex Alexa built-in) -> satellite vocale ESPHome per Home Assistant.
-# Hardware, pinout e storia dei test: PROGETTO.md
-# Componenti locali (riscritti per questo progetto): components/max9860, components/is31fl3218
+# Hardware e pinout: MAPPA_HARDWARE.md; misure e prove: PIANO_MISURE.md
+# Componenti propri (cartella components/): max9860, is31fl3218, mic_mixer, vimar_leds
 
 substitutions:
   name: vimar-zombified
@@ -9,16 +9,18 @@ substitutions:
   friendly_name: Vimar Zombified
   # ESP32-S3 -> HAT audio/UI del Vimar
   pin_relay: GPIO1
-  pin_i2c_codec_ui_sda: GPIO4      # bus del MAX9860
-  pin_i2c_codec_ui_scl: GPIO5
+  pin_p: GPIO2                  # ingresso P dal blocco
+  pin_amp_enable: GPIO4         # /SD del PAM8304: alto = acceso
+  pin_codec_irq: GPIO5          # IRQ del MAX9860 (open-drain, attivo basso)
+  pin_i2c_codec_ui_sda: GPIO6   # bus del MAX9860
+  pin_i2c_codec_ui_scl: GPIO7
+  # MCLK, BCLK, LRCLK e DOUT compaiono anche nel lambda di i2s_drive_select: se cambiano, aggiornarlo
   pin_i2s_mclk: GPIO8
   pin_i2s_bclk: GPIO9
-  pin_i2s_din: GPIO10           # SDOUT del MAX9860 (microfono)
+  pin_i2s_dout: GPIO10          # SDIN del MAX9860 (altoparlante)
   pin_i2s_lrclk: GPIO11         # filo riparato direttamente sull'HAT
-  pin_i2s_dout: GPIO12          # SDIN del MAX9860 (altoparlante)
-  pin_amp_enable: GPIO3         # /SD del PAM8304: alto = acceso (era GPIO13)
-  pin_codec_irq: GPIO13         # IRQ del MAX9860 (open-drain, attivo basso)
-  pin_expander_int: GPIO2       # INT del TCA9554A (open-drain, attivo basso)
+  pin_i2s_din: GPIO12           # SDOUT del MAX9860 (microfono)
+  pin_expander_int: GPIO13      # INT del TCA9554A (open-drain, attivo basso)
   # Ducking della musica durante assistente e annunci (il Voice PE scende di colpo e risale in 1 s)
   ducking_fade_down: 500ms
   ducking_fade_up: 2s
@@ -170,13 +172,6 @@ globals:
     type: float
     restore_value: false
     initial_value: '0.66'
-
-  - id: p_presses
-    type: int
-    initial_value: '0'
-  - id: p_pressed_at
-    type: uint32_t
-    initial_value: '0'  
 
 # Componenti dal repo GitHub, alla versione firmware_ref, riletti a ogni compilazione (refresh: 0s).
 # Solo quelli che ESPHome non ha: codec MAX9860, driver LED IS31FL3218, media dei due microfoni, gamma dei LED.
@@ -772,6 +767,10 @@ binary_sensor:
   - platform: gpio
     id: key_mute
     pin: { pca9554: io_expander, number: 0, mode: { input: true }, inverted: true }
+    # Una lettura I²C sbagliata (disturbo alla pressione di P) faceva scattare il Mute da solo: conta solo una
+    # pressione che dura. Gli altri tasti usano on_click, che ha già una durata minima di 50 ms.
+    filters:
+      - delayed_on: 50ms
     on_press:
       - switch.toggle: mic_mute
   - platform: gpio
@@ -809,29 +808,25 @@ binary_sensor:
     id: p_input
     name: "Pulsante P"
     pin:
-      number: GPIO7
+      number: ${pin_p}
       inverted: true              # basso = fase presente su P
       mode:
         input: true
         pullup: true              # il livello lo dà il blocco; il pull-up interno (~45 kΩ) evita il pin
                                   # flottante quando il filo è staccato (prova A del 2026-11-23)
-    # Polling: a interrupt, le pressioni rapide (rimbalzi del contatto a 230 V, fronti lenti dell'uscita del
-    # blocco) davano una raffica di interrupt e il reset del task watchdog (2026-11-23 16:07, su powerbank)
+    # Polling: con use_interrupt il binary_sensor pubblica comunque nel loop l'ultimo livello letto, quindi
+    # contro gli impulsi a 50 Hz non cambia nulla; servirebbe solo a dare un interrupt a ogni impulso
     use_interrupt: false
     filters:
-      # Il polling (circa 16 ms) sui 50 Hz va in aliasing: anche con P premuto fino a 2 campioni alti di fila
-      # (32 ms). 60 ms coprono quei buchi.
-      - delayed_off: 60ms
+      # Il polling (circa 16 ms, ma il loop a volte ne impiega di più) sui 50 Hz va in aliasing: con P premuto
+      # capitano buchi senza campioni bassi. Con 60 ms (fino al 2026-12-05) tenendo premuto P la luce continuava
+      # a commutare, e l'arco alla chiusura dava pressioni doppie. 200 ms coprono i buchi; due pressioni vere
+      # sono comunque più distanti.
+      - delayed_off: 200ms
       - delayed_on: 50ms          # rimbalzi e picchi brevi non contano come pressione
+    # Pressioni e rilasci si leggono nel log dallo stato ('Pulsante P' >> ON/OFF)
     on_press:
-      - lambda: |-
-          id(p_presses)++;
-          id(p_pressed_at) = millis();
-          ESP_LOGI("p", "P premuto (pressione n. %d)", id(p_presses));
       - light.toggle: relay_light # come in stand alone: ogni pressione di P fa ON/OFF del relè
-    on_release:
-      - lambda: |-
-          ESP_LOGI("p", "P rilasciato dopo %u ms", (unsigned) (millis() - id(p_pressed_at)));
 
 # ---------------------------------------------------------------- Entità Home Assistant
 
@@ -877,8 +872,8 @@ select:
     on_value:
       - lambda: |-
           const auto cap = static_cast<gpio_drive_cap_t>(i);  // 0 = ~5 mA ... 3 = ~40 mA
-          // MCLK, BCLK, LRCLK, DOUT (vedi substitutions)
-          for (gpio_num_t pin : {GPIO_NUM_8, GPIO_NUM_9, GPIO_NUM_11, GPIO_NUM_12})
+          // MCLK, BCLK, LRCLK, DOUT: i pin delle substitutions (lo schema di i2s_audio non ha drive_strength)
+          for (gpio_num_t pin : {GPIO_NUM_8, GPIO_NUM_9, GPIO_NUM_11, GPIO_NUM_10})
             gpio_set_drive_capability(pin, cap);
           ESP_LOGD("i2s_drive", "Pilotaggio clock I2S: %s", x.c_str());
 

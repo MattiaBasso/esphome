@@ -244,12 +244,12 @@ Il PCB si può disegnare già ora, con piazzole che lasciano aperte le opzioni n
 - 10 kΩ verso 3.3 V.
 
 **P** (deciso dalle misure del 2026-12-04: impulsi bassi di 8.7 ms ogni 20 ms, linea pilotata dal blocco)
-- Rilevatore di impulsi mancanti: P ─[1 kΩ]─|◄─ nodo (diodo Schottky BAT54, catodo verso P); nodo ─[100 kΩ]─ 3.3 V; nodo ─[470 nF]─ GND; nodo → GPIO7.
+- Rilevatore di impulsi mancanti: P ─[1 kΩ]─|◄─ nodo (diodo Schottky BAT54, catodo verso P); nodo ─[100 kΩ]─ 3.3 V; nodo ─[470 nF]─ GND; nodo → GPIO2.
 - Il nodo resta basso per tutta la pressione (nei 11.3 ms alti tra due impulsi sale solo a ≈ 0.7 V), torna alto ≈ 65 ms dopo il rilascio, e ignora i picchi di pochi µs dell'arco del contatto.
-- Piazzola facoltativa per uno Schmitt trigger 74LVC1G17 tra nodo e GPIO7 (ponticello per escluderlo).
+- Piazzola facoltativa per uno Schmitt trigger 74LVC1G17 tra nodo e GPIO2 (ponticello per escluderlo).
 
 **Riferimento di rete (D2 del blocco)** (facoltativo)
-- Onda quadra a 50 Hz in fase con P: 1 kΩ in serie verso un GPIO libero (per esempio GPIO6), per commutare il relè in sincronia con la rete se un giorno servisse.
+- Onda quadra a 50 Hz in fase con P: 1 kΩ in serie verso un GPIO libero (per esempio GPIO3), per commutare il relè in sincronia con la rete se un giorno servisse.
 
 **Relè** (deciso: ingresso con pull-down da 47 kΩ, ≈ 5 mA a 3.3 V, nessun pull-up a 5 V)
 - Collegamento diretto a GPIO1 con piazzola per 0-100 Ω in serie. Nessun transistor.
