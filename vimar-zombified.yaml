@@ -5,7 +5,7 @@
 substitutions:
   name: vimar-zombified
   # Versione del firmware: ramo, tag o commit del repo da cui prendere i componenti esterni
-  firmware_ref: doppio-microfono
+  firmware_ref: master
   friendly_name: Vimar Zombified
   # ESP32-S3 -> HAT audio/UI del Vimar
   pin_relay: GPIO1
